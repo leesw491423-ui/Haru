@@ -226,15 +226,23 @@ function buildNotifications(data, device) {
   return out.sort((a, b) => a.at - b.at).slice(0, 60);
 }
 
+// 바뀐 알림만 다시 예약 (전부 지우고 다시 넣지 않음 → 빠르고, 중간에 닫혀도 안전)
+const sigOf = (x) => `${x.at.getTime()}|${x.title}|${x.body}|${x.doneId || ""}|${x.snooze ? 1 : 0}|${x.url || ""}`;
 async function rescheduleNotifications(data, device) {
   try {
     const pending = await Notification.allPending();
-    const keepTimer = pending.filter((n) => n.identifier === "haru-timer" || String(n.identifier).startsWith("snooze-")).map((n) => n.identifier);
-    const ours = pending.map((n) => n.identifier).filter((id) => !keepTimer.includes(id));
-    if (ours.length) await Notification.removePending(ours);
-    if (!device.notify) return 0;
-    const list = buildNotifications(data, device);
+    const isOurs = (id) => id && id !== "haru-timer" && !String(id).startsWith("snooze-");
+    const list = device.notify ? buildNotifications(data, device) : [];
+    const want = new Map(list.map((x) => [x.id, sigOf(x)]));
+    const prev = device.notifSigs || {};
+    const pendingIds = new Set(pending.map((n) => n.identifier));
+    // 필요 없어진 것, 내용이 바뀐 것 지우기
+    const remove = pending.map((n) => n.identifier).filter((id) => isOurs(id) && (!want.has(id) || prev[id] !== want.get(id)));
+    if (remove.length) await Notification.removePending(remove);
+    const sigs = {};
     for (const x of list) {
+      const sig = want.get(x.id);
+      if (pendingIds.has(x.id) && prev[x.id] === sig) { sigs[x.id] = sig; continue; } // 그대로면 건너뜀
       const n = new Notification();
       n.identifier = x.id;
       n.title = x.title;
@@ -242,10 +250,12 @@ async function rescheduleNotifications(data, device) {
       n.threadIdentifier = "haru";
       n.sound = "default";
       n.setTriggerDate(x.at);
-      n.openURL = URLScheme.forRunningScript() + (x.url ? `?open=${x.url}` : "");
+      n.openURL = runURL(x.url ? { open: x.url } : null);
       addNotifActions(n, x);
       await n.schedule();
+      sigs[x.id] = sig;
     }
+    device.notifSigs = sigs;
     device.lastSchedule = Date.now();
     saveDevice(device);
     return list.length;
@@ -255,10 +265,14 @@ async function rescheduleNotifications(data, device) {
   }
 }
 
-// 알림 버튼: 공부는 "완료"·"10분 뒤", 일정은 "10분 뒤"
-function actionURL(params) {
-  return URLScheme.forRunningScript() + "?" + Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+// 하루를 여는 주소에 값 붙이기 ('?'가 이미 있으면 '&'로 이어 붙임)
+function runURL(params) {
+  const base = URLScheme.forRunningScript();
+  const qs = Object.entries(params || {}).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+  return qs ? base + (base.includes("?") ? "&" : "?") + qs : base;
 }
+// 알림 버튼: 공부는 "완료"·"10분 뒤", 일정은 "10분 뒤"
+function actionURL(params) { return runURL(params); }
 function addNotifActions(n, x) {
   try {
     if (x.doneId) n.addAction("완료", actionURL({ act: "done", id: x.doneId, key: x.doneKey }));
@@ -277,7 +291,7 @@ async function scheduleTimerNotification(timer, device) {
   n.body = timer.mode === "break" ? "다시 공부를 시작해요." : `${timer.title} · ${timer.planMin}분 완료. 잠깐 쉬어요.`;
   n.sound = "default";
   n.setTriggerDate(at);
-  n.openURL = URLScheme.forRunningScript() + "?open=timer";
+  n.openURL = runURL({ open: "timer" });
   await n.schedule();
 }
 
@@ -351,7 +365,7 @@ function buildWidget(data) {
   for (const it of left.slice(0, max)) {
     const row = w.addStack(); row.centerAlignContent(); row.spacing = 8;
     const bar = row.addStack(); bar.size = new Size(3, 16); bar.backgroundColor = new Color(it.c); bar.cornerRadius = 2;
-    const tm = addLine(row, it.allDay ? "종일" : it.start, 13, sub, false); tm.font = Font.monospacedDigitSystemFont(13, 400);
+    const tm = addLine(row, it.allDay ? "종일" : it.start, 13, sub, false); tm.font = Font.regularMonospacedSystemFont(13);
     addLine(row, it.title, 13, dark, false);
     w.addSpacer(4);
   }
@@ -480,6 +494,12 @@ async function confirm(title, msg, ok = "확인") {
 
 // ---------- 실행 ----------
 const clone = (x) => JSON.parse(JSON.stringify(x));
+// 키 순서와 상관없이 같은 내용이면 같은 문자열
+function stableJSON(v) {
+  if (Array.isArray(v)) return "[" + v.map(stableJSON).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => JSON.stringify(k) + ":" + stableJSON(v[k])).join(",") + "}";
+  return JSON.stringify(v === undefined ? null : v);
+}
 
 async function main() {
   const device = loadDevice();
@@ -564,7 +584,7 @@ async function main() {
     let remote = await loadData();
     if (!hasContent(remote) && hasContent(base)) remote = base; // 파일을 못 읽었으면 다른 기기 변경 없음으로 처리
     const merged = C.normalize(C.merge3(base, incoming, remote));
-    const changedByOther = JSON.stringify(merged) !== JSON.stringify({ ...incoming, meta: merged.meta });
+    const changedByOther = stableJSON({ ...merged, meta: null }) !== stableJSON({ ...C.normalize(incoming), meta: null });
     data = merged;
     saveData(data, device, false, reason || "화면 저장");
     base = clone(data);
@@ -605,7 +625,7 @@ async function main() {
         if (!data.timer || !data.timer.running) resched();
       } else if (cmd === "device") {
         const raw = await item.payload;
-        if (raw) Object.assign(device, JSON.parse(raw));
+        if (raw) { const d = JSON.parse(raw); delete d.notifSigs; delete d.lastSchedule; delete d.lastUpdateCheck; Object.assign(device, d); }
         saveDevice(device);
         resched();
       } else if (cmd === "refresh") {
@@ -645,8 +665,8 @@ async function main() {
         await exportCSV(data);
       } else if (cmd === "notifycount") {
         // 예약된 알림 목록: 가까운 순서로 10개
-        const list = (await Notification.allPending()).filter((n) => n.nextTriggerDate).sort((x, y) => x.nextTriggerDate - y.nextTriggerDate);
-        const fmt = (d) => `${d.getMonth() + 1}/${d.getDate()} (${C.DOW[d.getDay()]}) ${C.pad(d.getHours())}:${C.pad(d.getMinutes())}`;
+        const list = (await Notification.allPending()).sort((x, y) => (x.nextTriggerDate || 0) - (y.nextTriggerDate || 0));
+        const fmt = (d) => d ? `${d.getMonth() + 1}/${d.getDate()} (${C.DOW[d.getDay()]}) ${C.pad(d.getHours())}:${C.pad(d.getMinutes())}` : "시각 미상";
         const a = new Alert();
         a.title = `예약된 알림 ${list.length}개`;
         a.message = list.length ? list.slice(0, 10).map((n) => `${fmt(n.nextTriggerDate)}  ${n.title}`).join("\n") + (list.length > 10 ? `\n… 외 ${list.length - 10}개` : "") : (device.notify ? "예약된 알림이 없어요. 일정·루틴에 알림을 넣어보세요." : "이 기기는 '알림 받기'가 꺼져 있어요.");

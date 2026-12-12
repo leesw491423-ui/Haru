@@ -1,0 +1,35 @@
+from playwright.sync_api import sync_playwright
+errs=[]
+with sync_playwright() as p:
+    b=p.chromium.launch(); pg=b.new_page(viewport={'width':390,'height':844})
+    pg.on('pageerror', lambda e: errs.append('PAGEERR '+str(e)))
+    pg.on('console', lambda m: errs.append(m.text) if m.type=='error' else None)
+    pg.add_init_script("window.HARU_TEST=[];")
+    pg.goto('file:///tmp/haru-test/app.html')
+    pg.click('[data-a=tab][data-tab=study]')
+    pg.click('[data-a=editRoutine]')
+    pg.check('[data-in="r.paused"]', force=True)
+    pg.click('[data-a=optSet][data-f="r.pausedUntil"]'); pg.fill('[data-in="r.pausedUntil"]','2026-12-20'); pg.dispatch_event('[data-in="r.pausedUntil"]','change')
+    pg.screenshot(path='p1.png')
+    pg.click('[data-a=saveRoutine]')
+    pg.screenshot(path='p2.png', full_page=True)
+    print('paused section:', pg.inner_text('h2:has-text("멈춘 루틴") + .list')[:60].replace('\n',' '))
+    pg.click('[data-a=resumeRoutine]')
+    print('after resume, today routine count:', pg.locator('[data-a=startTimer][data-id]:not([data-id=""])').count())
+    # duplicate
+    pg.click('[data-a=tab][data-tab=today]')
+    pg.click('.item[data-kind=event] >> nth=0')
+    pg.click('[data-a=dupEvent]')
+    print('dup editor title:', pg.inner_text('.top h2'), pg.input_value('#evTitle'))
+    pg.click('[data-a=saveEvent]')
+    # settings
+    pg.click('[data-a=tab][data-tab=settings]')
+    pg.fill('[data-in="set.wakeTime"]','06:30'); pg.dispatch_event('[data-in="set.wakeTime"]','change')
+    pg.screenshot(path='p3.png', full_page=True)
+    # receive from other device
+    pg.evaluate("""() => { const d = JSON.parse(JSON.stringify(window.HARU.data)); d.events.push({...d.events[0], id:'zz', title:'다른 기기에서 추가'}); window.HARU.receive(d); }""")
+    pg.click('[data-a=tab][data-tab=today]')
+    print('received shown:', '다른 기기에서 추가' in pg.inner_text('#app'))
+    print('wake saved:', pg.evaluate("window.HARU.data.settings.wakeTime"), 'sent:', pg.evaluate("window.HARU_TEST"))
+    b.close()
+print('ERRORS', errs)

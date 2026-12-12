@@ -9,7 +9,11 @@ window.HARU = {
   // 다른 기기 변경을 합친 최신 데이터가 오면 반영
   receive(next) {
     data = next; window.HARU.data = data;
-    if (!S.screen || S.screen === "wrapup" || S.screen === "search") render();
+    if (!(!S.screen || S.screen === "wrapup" || S.screen === "search")) return;
+    // 입력 중이면 다 쓰고 나서(포커스가 빠질 때) 다시 그림
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { a.addEventListener("blur", () => setTimeout(render, 50), { once: true }); return; }
+    render();
   },
 };
 
@@ -36,10 +40,13 @@ function expectAck() {
     let el = document.getElementById("saveWarn");
     if (!el) { el = document.createElement("div"); el.id = "saveWarn"; el.className = "savewarn"; document.body.appendChild(el); }
     el.innerHTML = "⚠️ 저장이 안 되고 있어요. 하루를 X로 닫고 다시 열어주세요.";
-  }, 4000);
+  }, 8000);
 }
 window.HARU.ack = () => { clearTimeout(ackTimer); const el = document.getElementById("saveWarn"); if (el) el.remove(); };
-function save(msg) { window.HARU.data = data; go("save"); expectAck(); if (msg) toast(msg); }
+function save(msg) { clearTimeout(saveSoonT); window.HARU.data = data; go("save"); expectAck(); if (msg) toast(msg); }
+// 휠을 돌리는 동안 여러 번 바뀌는 값은 멈춘 뒤 한 번만 저장
+let saveSoonT = null;
+function saveSoon(msg) { clearTimeout(saveSoonT); saveSoonT = setTimeout(() => save(msg), 900); }
 function saveTimer() { window.HARU.data = data; go("timer"); expectAck(); }
 function saveDevice() { window.HARU.device = device; go("device"); }
 
@@ -185,7 +192,7 @@ function viewToday() {
   <div class="card row" data-a="tab" data-tab="study">
     <div style="width:54px;height:54px;border-radius:50%;flex:none;background:conic-gradient(var(--green) 0 ${pct}%, var(--line) ${pct}% 100%);display:flex;align-items:center;justify-content:center"><div style="width:40px;height:40px;border-radius:50%;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800">${pct}%</div></div>
     <div style="flex:1;min-width:0"><div style="font-size:15px;font-weight:700">오늘 공부 ${fmtHM(mins)} / ${fmtHM(goal)}</div><div class="sub" style="margin-top:3px">완료 ${st.doneCount} · 남음 ${st.total - st.doneCount - st.skipCount} · 일정 ${items.filter((i) => i.kind === "event").length}개</div></div>
-    ${dd ? `<div style="background:#fde8e8;color:#b91c1c;border-radius:10px;padding:6px 9px;font-size:12px;font-weight:800;text-align:center;max-width:84px">${esc(dd.title)}<br>${dd.n === 0 ? "D-day" : "D-" + dd.n}</div>` : ""}
+    ${dd ? `<div style="background:#dc26261f;color:#dc2626;border-radius:10px;padding:6px 9px;font-size:12px;font-weight:800;text-align:center;max-width:84px">${esc(dd.title)}<br>${dd.n === 0 ? "D-day" : "D-" + dd.n}</div>` : ""}
   </div>
   ${examCards(d)}
   ${reviewBlock(key)}
@@ -1165,7 +1172,7 @@ function onInput(el, final) {
   else if (k.startsWith("retro.")) {
     const w = el.dataset.week; const r = data.retros[w] = data.retros[w] || {};
     r[k.slice(6)] = v;
-    if (final) save("회고를 저장했어요");
+    if (final) saveSoon("회고를 저장했어요");
   }
   else if (k.startsWith("r.")) {
     const f = k.slice(2);
@@ -1200,7 +1207,7 @@ function onInput(el, final) {
       if (v && BOOT.daljam) { data.settings.wakeTime = BOOT.daljam.wake; data.settings.sleepTime = BOOT.daljam.sleep; }
       render();
     }
-    save("저장했어요");
+    if (el.type === "checkbox") save("저장했어요"); else saveSoon("저장했어요");
   }
 }
 
@@ -1218,6 +1225,8 @@ document.addEventListener("keydown", (e) => {
   if (k === "quick") { e.preventDefault(); A.quickFill(); }
   if (k === "todoText") { e.preventDefault(); A.addTodo(); }
 });
+// 앱을 떠날 때 기다리던 저장이 있으면 바로 보냄
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && saveSoonT) save(); });
 // 1분마다 오늘 화면 갱신 (지금/다음)
 setInterval(() => { if (!S.screen && (S.tab === "today")) render(); }, 60000);
 

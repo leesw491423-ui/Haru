@@ -115,7 +115,11 @@ function haruCore() {
       const weeks = Math.floor(daysBetween(addDays(start, -start.getDay()), addDays(date, -date.getDay())) / 7);
       return weeks % 2 === 0 && (r.days && r.days.length ? r.days : [start.getDay()]).includes(date.getDay());
     }
-    if (r.type === "monthly") return date.getDate() === start.getDate();
+    if (r.type === "monthly") {
+      // 31일처럼 그 달에 없는 날이면 그 달 마지막 날에 보여줌
+      const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      return date.getDate() === Math.min(start.getDate(), last);
+    }
     return false;
   }
 
@@ -207,7 +211,11 @@ function haruCore() {
     // 기상 후 1시간 ~ 취침 1시간 전 사이에서만 찾음
     const st = data.settings || {};
     if (from == null) from = Math.max(6 * 60, toMin(st.wakeTime || "07:00") + 60);
-    if (to == null) to = Math.min(24 * 60, toMin(st.sleepTime || "24:00") - 60);
+    if (to == null) {
+      let sl = toMin(st.sleepTime || "24:00");
+      if (sl <= toMin(st.wakeTime || "07:00")) sl += 24 * 60; // 자정 넘어 자는 경우 (예: 01:00)
+      to = Math.min(24 * 60, sl - 60);
+    }
     const busy = itemsForDate(data, date).filter((it) => !it.allDay).map((it) => [it.startMin - (it.src && it.src.travelMin || 0), Math.max(it.endMin, it.startMin + 30)]);
     const wb = workBlock(data, date);
     if (wb) busy.push(wb);
