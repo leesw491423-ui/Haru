@@ -89,6 +89,20 @@ function snapshot(d) {
   } catch (_) {}
 }
 
+// 설정 화면용: 최근 백업 10개와 각각 들어 있는 개수
+function backupInfo() {
+  return listBackups().slice(0, 10).map((name) => {
+    const info = { name, events: 0, routines: 0, todos: 0, ok: false };
+    try {
+      const path = fmC.joinPath(backupDir, name);
+      if (!usingCloud || fmC.isFileDownloaded(path)) {
+        const d = JSON.parse(fmC.readString(path));
+        info.events = (d.events || []).length; info.routines = (d.routines || []).length; info.todos = (d.todos || []).length; info.ok = true;
+      }
+    } catch (_) {}
+    return info;
+  });
+}
 function listBackups() {
   try { return fmC.listContents(backupDir).filter((f) => f.endsWith(".json")).sort().reverse(); }
   catch (_) { return []; }
@@ -424,7 +438,7 @@ function buildHTML(data, device, open, toastMsg) {
   const boot = {
     daljam: readDaljamPlan(),
     data, device, open: open || "today", version: VERSION, usingCloud, toast: toastMsg || null,
-    backups: listBackups(),
+    backups: backupInfo(),
   };
   const json = JSON.stringify(boot).replace(/</g, "\\u003c");
   return `<!DOCTYPE html><html lang="ko"><head>
