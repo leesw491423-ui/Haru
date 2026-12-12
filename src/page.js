@@ -563,10 +563,11 @@ function viewSettings() {
   </div>
   <h2>수면 시간</h2>
   <div class="list">
-    <label class="field"><span>기상</span><input type="time" value="${st.wakeTime}" data-in="set.wakeTime"></label>
-    <label class="field"><span>취침</span><input type="time" value="${st.sleepTime === "24:00" ? "00:00" : st.sleepTime}" data-in="set.sleepTime"></label>
+    ${BOOT.daljam ? `<div class="field"><span>달잠 수면 계획 따라가기<div class="mini">달잠: 기상 ${BOOT.daljam.wake} · 목표 취침 ${BOOT.daljam.sleep === "24:00" ? "00:00" : BOOT.daljam.sleep}</div></span><label class="switch"><input type="checkbox" ${st.useDaljam !== false ? "checked" : ""} data-in="set.useDaljam"><span></span></label></div>` : ""}
+    <label class="field"><span>기상</span><input type="time" value="${st.wakeTime}" data-in="set.wakeTime" ${BOOT.daljam && st.useDaljam !== false ? "disabled" : ""}></label>
+    <label class="field"><span>취침</span><input type="time" value="${st.sleepTime === "24:00" ? "00:00" : st.sleepTime}" data-in="set.sleepTime" ${BOOT.daljam && st.useDaljam !== false ? "disabled" : ""}></label>
   </div>
-  <div class="hint">빈 시간 제안은 기상 1시간 뒤부터 취침 1시간 전까지만 찾아요.</div>
+  <div class="hint">${BOOT.daljam ? (st.useDaljam !== false ? "달잠에서 기상·목표 취침 시각을 자동으로 가져와요. 달잠에서 계획을 바꾸면 하루를 열 때 같이 바뀌어요. " : "") : "이 기기에서 달잠(Scriptable)을 찾지 못해 직접 입력해요. "}빈 시간 제안은 기상 1시간 뒤부터 취침 1시간 전까지만 찾아요.</div>
   <h2>하루 마무리</h2>
   <div class="list">
     <div class="field"><span>마무리 알림</span><label class="switch"><input type="checkbox" ${st.wrapupOn ? "checked" : ""} data-in="set.wrapupOn"><span></span></label></div>
@@ -883,6 +884,10 @@ function onInput(el, final) {
     const f = k.slice(4);
     data.settings[f] = el.type === "checkbox" ? v : ["goalMin", "focusMin", "breakMin"].includes(f) ? +v : v;
     if (f === "sleepTime" && (v === "00:00" || !v)) data.settings.sleepTime = "24:00";
+    if (f === "useDaljam") {
+      if (v && BOOT.daljam) { data.settings.wakeTime = BOOT.daljam.wake; data.settings.sleepTime = BOOT.daljam.sleep; }
+      render();
+    }
     save("저장했어요");
   }
 }

@@ -66,6 +66,31 @@ function loadDevice() {
 }
 function saveDevice(device) { fmL.writeString(DEVICE_PATH, JSON.stringify(device)); }
 
+// ---------- 달잠 연동 ----------
+// 같은 기기 Scriptable 달잠이 Keychain에 저장한 수면 계획을 읽기만 함 (달잠 데이터는 바꾸지 않음)
+function readDaljamPlan() {
+  try {
+    const k = "daljam.personal.v1.plan";
+    if (!Keychain.contains(k)) return null;
+    const p = JSON.parse(Keychain.get(k)) || {};
+    const wake = p.wake || "08:00";
+    const target = Number(p.target) || 480, buffer = Number(p.buffer) || 15;
+    const bedMin = (((C.toMin(wake) - target - buffer) % 1440) + 1440) % 1440;
+    return { wake, sleep: bedMin === 0 ? "24:00" : C.fromMin(bedMin), targetMin: target };
+  } catch (_) { return null; }
+}
+// '달잠 따라가기'가 켜져 있으면 하루의 기상·취침 시각을 달잠 계획에 맞춤
+function syncDaljam(data, device) {
+  const dj = readDaljamPlan();
+  if (!dj || data.settings.useDaljam === false) return dj;
+  if (data.settings.wakeTime !== dj.wake || data.settings.sleepTime !== dj.sleep) {
+    data.settings.wakeTime = dj.wake;
+    data.settings.sleepTime = dj.sleep;
+    saveData(data, device);
+  }
+  return dj;
+}
+
 // ---------- 알림 ----------
 // 앞으로 7일 치를 가까운 순서로 최대 60개 예약 (iOS 한도 64개)
 function buildNotifications(data, device) {
@@ -310,6 +335,7 @@ async function checkUpdate(manual, silent) {
 // ---------- 화면 ----------
 function buildHTML(data, device, open, toastMsg) {
   const boot = {
+    daljam: readDaljamPlan(),
     data, device, open: open || "today", version: VERSION, usingCloud, toast: toastMsg || null,
     backups: listBackups(),
   };
@@ -349,12 +375,14 @@ async function main() {
 
   // 단축어에서 '실행 시 열기' 없이 돌리면: 화면 없이 알림만 다시 예약
   if (q.bg || config.runsInApp === false) {
+    syncDaljam(data, device);
     const n = await rescheduleNotifications(data, device);
     Script.setShortcutOutput(n >= 0 ? `하루 알림 ${n}개 예약` : "하루 알림 예약 실패");
     Script.complete();
     return;
   }
 
+  syncDaljam(data, device);
   let toastMsg = null;
   if (q.act) toastMsg = await handleAction(q, data, device);
 
