@@ -558,8 +558,8 @@ async function main() {
   // 화면 이 기기 변경 + 다른 기기 변경을 합쳐서 저장
   async function mergeSave(reason, payload) {
     let raw = payload ? await payload : null;
-    if (!raw && !isClosed) raw = await evalJS("JSON.stringify(window.HARU.data)");
-    if (!raw) throw new Error("화면의 데이터를 받지 못해 저장하지 못했어요");
+    if ((!raw || raw === "null") && !isClosed) raw = await evalJS("JSON.stringify(window.HARU.data)");
+    if (!raw || raw === "null") throw new Error("화면의 데이터를 받지 못해 저장하지 못했어요");
     const incoming = C.normalize(JSON.parse(raw));
     let remote = await loadData();
     if (!hasContent(remote) && hasContent(base)) remote = base; // 파일을 못 읽었으면 다른 기기 변경 없음으로 처리

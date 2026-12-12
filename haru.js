@@ -1,12 +1,12 @@
 // =============================================
 // 하루 — 공부 · 일정 통합 앱 (Scriptable)
-// v0.6.2
+// v0.6.3
 // 이 파일은 자동 업데이트돼요. 직접 고치지 마세요.
 // 소스: github.com/leesw491423-ui/haru (src/)
 // =============================================
 
 const APP = "하루";
-const VERSION = "0.6.2";
+const VERSION = "0.6.3";
 
 // 공용 로직: Scriptable(알림·위젯)과 화면(웹뷰) 양쪽에서 같은 코드를 씀
 function haruCore() {
@@ -925,8 +925,8 @@ async function main() {
   // 화면 이 기기 변경 + 다른 기기 변경을 합쳐서 저장
   async function mergeSave(reason, payload) {
     let raw = payload ? await payload : null;
-    if (!raw && !isClosed) raw = await evalJS("JSON.stringify(window.HARU.data)");
-    if (!raw) throw new Error("화면의 데이터를 받지 못해 저장하지 못했어요");
+    if ((!raw || raw === "null") && !isClosed) raw = await evalJS("JSON.stringify(window.HARU.data)");
+    if (!raw || raw === "null") throw new Error("화면의 데이터를 받지 못해 저장하지 못했어요");
     const incoming = C.normalize(JSON.parse(raw));
     let remote = await loadData();
     if (!hasContent(remote) && hasContent(base)) remote = base; // 파일을 못 읽었으면 다른 기기 변경 없음으로 처리
