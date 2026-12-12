@@ -595,8 +595,22 @@ async function main() {
       } else if (cmd === "export") {
         await exportCSV(data);
       } else if (cmd === "notifycount") {
-        const n = (await Notification.allPending()).length;
-        const a = new Alert(); a.title = "예약된 알림"; a.message = `${n}개가 예약돼 있어요 (앞으로 7일, 최대 60개).`; a.addAction("확인"); await a.present();
+        // 예약된 알림 목록: 가까운 순서로 10개
+        const list = (await Notification.allPending()).filter((n) => n.nextTriggerDate).sort((x, y) => x.nextTriggerDate - y.nextTriggerDate);
+        const fmt = (d) => `${d.getMonth() + 1}/${d.getDate()} (${C.DOW[d.getDay()]}) ${C.pad(d.getHours())}:${C.pad(d.getMinutes())}`;
+        const a = new Alert();
+        a.title = `예약된 알림 ${list.length}개`;
+        a.message = list.length ? list.slice(0, 10).map((n) => `${fmt(n.nextTriggerDate)}  ${n.title}`).join("\n") + (list.length > 10 ? `\n… 외 ${list.length - 10}개` : "") : (device.notify ? "예약된 알림이 없어요. 일정·루틴에 알림을 넣어보세요." : "이 기기는 '알림 받기'가 꺼져 있어요.");
+        a.addAction("확인"); await a.present();
+      } else if (cmd === "testnotif") {
+        const n = new Notification();
+        n.identifier = "snooze-test-" + Date.now();
+        n.title = "하루 테스트 알림";
+        n.body = "이 알림이 보이면 알림이 잘 와요 👍";
+        n.sound = "default";
+        n.setTriggerDate(new Date(Date.now() + 10000));
+        await n.schedule();
+        const a = new Alert(); a.title = "10초 뒤에 알림이 와요"; a.message = "홈 화면으로 나가거나 화면을 잠가서 기다려 보세요.\n안 오면 iPad 설정 › 알림 › Scriptable에서 '알림 허용'을 켜주세요."; a.addAction("확인"); await a.present();
       }
     } catch (e) {
       const a = new Alert(); a.title = "문제가 생겼어요"; a.message = String(e); a.addAction("확인"); await a.present();

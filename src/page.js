@@ -763,7 +763,8 @@ function viewSettings() {
     <label class="field"><span>기기 이름</span><input type="text" value="${esc(device.name)}" data-in="device.name" style="text-align:right"></label>
     <div class="field"><span>이 기기에서 알림 받기</span><label class="switch"><input type="checkbox" ${device.notify ? "checked" : ""} data-in="device.notify"><span></span></label></div>
     <div class="field"><span>하루 마무리 알림 받기</span><label class="switch"><input type="checkbox" ${device.wrapup !== false ? "checked" : ""} data-in="device.wrapup"><span></span></label></div>
-    <div class="field"><span>예약된 알림 확인</span><button class="link" data-a="send" data-cmd="notifycount">확인</button></div>
+    <div class="field"><span>예약된 알림 목록</span><button class="link" data-a="send" data-cmd="notifycount">보기</button></div>
+    <div class="field"><span>테스트 알림 (10초 뒤)</span><button class="link" data-a="send" data-cmd="testnotif">보내기</button></div>
   </div>
   <div class="hint">아이폰·아이패드 둘 다 알림이 울리지 않게, 한쪽만 '알림 받기'를 켜두면 좋아요.</div>
   <h2>공부</h2>
