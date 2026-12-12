@@ -50,7 +50,7 @@ async function loadData() {
     lastLoadFailed = true;
     try { fmC.copy(DATA_PATH, fmC.joinPath(cloudDir, `data-broken-${Date.now()}.json`)); } catch (_) {}
     const b = await newestBackup();
-    if (!config.runsInWidget) {
+    if (!config.runsInWidget && config.runsInApp !== false && !(args.queryParameters || {}).bg) {
       const a = new Alert();
       a.title = "데이터를 읽지 못했어요";
       a.message = b ? `iCloud 파일을 읽지 못해 ${b.name.replace(".json", "")} 백업을 불러왔어요. 원래 파일은 따로 보관했어요.` : "원래 파일은 따로 보관했어요. 설정 › 백업에서 복원할 수 있어요.";
@@ -461,7 +461,9 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 
 async function main() {
   const device = loadDevice();
-  let data = await loadData();
+  let data;
+  try { data = await loadData(); }
+  catch (e) { if (config.runsInApp === false || config.runsInWidget) { Script.complete(); return; } throw e; }
   const q = args.queryParameters || {};
 
   // 위젯: 그리고 나서, 12시간 넘게 알림 예약이 안 됐으면 다시 예약 시도
@@ -476,9 +478,14 @@ async function main() {
 
   // 단축어에서 '실행 시 열기' 없이 돌리면: 화면 없이 알림만 다시 예약
   if (q.bg || config.runsInApp === false) {
-    syncDaljam(data, device);
-    const n = await rescheduleNotifications(data, device);
-    Script.setShortcutOutput(n >= 0 ? `하루 알림 ${n}개 예약` : "하루 알림 예약 실패");
+    // 화면 없이 실행 (단축어 자동화): 잠금 상태 등으로 실패해도 오류를 내지 않고 조용히 끝냄
+    try {
+      if (!lastLoadFailed) syncDaljam(data, device);
+      const n = lastLoadFailed ? -1 : await rescheduleNotifications(data, device);
+      Script.setShortcutOutput(n >= 0 ? `하루 알림 ${n}개 예약` : "하루: 지금은 건너뜀 (다음에 다시 시도)");
+    } catch (e) {
+      try { Script.setShortcutOutput("하루: 지금은 건너뜀"); } catch (_) {}
+    }
     Script.complete();
     return;
   }

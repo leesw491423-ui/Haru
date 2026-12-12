@@ -1,12 +1,12 @@
 // =============================================
 // 하루 — 공부 · 일정 통합 앱 (Scriptable)
-// v0.5.4
+// v0.5.5
 // 이 파일은 자동 업데이트돼요. 직접 고치지 마세요.
 // 소스: github.com/leesw491423-ui/haru (src/)
 // =============================================
 
 const APP = "하루";
-const VERSION = "0.5.4";
+const VERSION = "0.5.5";
 
 // 공용 로직: Scriptable(알림·위젯)과 화면(웹뷰) 양쪽에서 같은 코드를 씀
 function haruCore() {
@@ -410,7 +410,7 @@ async function loadData() {
     lastLoadFailed = true;
     try { fmC.copy(DATA_PATH, fmC.joinPath(cloudDir, `data-broken-${Date.now()}.json`)); } catch (_) {}
     const b = await newestBackup();
-    if (!config.runsInWidget) {
+    if (!config.runsInWidget && config.runsInApp !== false && !(args.queryParameters || {}).bg) {
       const a = new Alert();
       a.title = "데이터를 읽지 못했어요";
       a.message = b ? `iCloud 파일을 읽지 못해 ${b.name.replace(".json", "")} 백업을 불러왔어요. 원래 파일은 따로 보관했어요.` : "원래 파일은 따로 보관했어요. 설정 › 백업에서 복원할 수 있어요.";
@@ -821,7 +821,9 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 
 async function main() {
   const device = loadDevice();
-  let data = await loadData();
+  let data;
+  try { data = await loadData(); }
+  catch (e) { if (config.runsInApp === false || config.runsInWidget) { Script.complete(); return; } throw e; }
   const q = args.queryParameters || {};
 
   // 위젯: 그리고 나서, 12시간 넘게 알림 예약이 안 됐으면 다시 예약 시도
@@ -836,9 +838,14 @@ async function main() {
 
   // 단축어에서 '실행 시 열기' 없이 돌리면: 화면 없이 알림만 다시 예약
   if (q.bg || config.runsInApp === false) {
-    syncDaljam(data, device);
-    const n = await rescheduleNotifications(data, device);
-    Script.setShortcutOutput(n >= 0 ? `하루 알림 ${n}개 예약` : "하루 알림 예약 실패");
+    // 화면 없이 실행 (단축어 자동화): 잠금 상태 등으로 실패해도 오류를 내지 않고 조용히 끝냄
+    try {
+      if (!lastLoadFailed) syncDaljam(data, device);
+      const n = lastLoadFailed ? -1 : await rescheduleNotifications(data, device);
+      Script.setShortcutOutput(n >= 0 ? `하루 알림 ${n}개 예약` : "하루: 지금은 건너뜀 (다음에 다시 시도)");
+    } catch (e) {
+      try { Script.setShortcutOutput("하루: 지금은 건너뜀"); } catch (_) {}
+    }
     Script.complete();
     return;
   }
