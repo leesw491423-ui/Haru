@@ -45,6 +45,13 @@ function haruCore() {
     return m ? `${h}시간 ${m}분` : `${h}시간`;
   };
   const fmtHM = (min) => `${Math.floor(min / 60)}:${pad(Math.round(min) % 60)}`;
+  // 알림 시간 글자: 0 → 정시, 90 → 1시간 30분 전, 1440 → 1일 전
+  const alertLabel = (m, allDay) => {
+    if (allDay) return m === 0 ? "당일" : m % 1440 === 0 ? (m === 10080 ? "1주 전" : `${m / 1440}일 전`) : `${fmtDur(m)} 전`;
+    if (m === 0) return "정시";
+    if (m % 1440 === 0) return `${m / 1440}일 전`;
+    return `${fmtDur(m)} 전`;
+  };
   const dateLabel = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일 (${DOW[d.getDay()]})`;
 
   function emptyData() {
@@ -78,7 +85,7 @@ function haruCore() {
     for (const k of ["events", "routines", "todos", "reviews"]) if (!Array.isArray(out[k])) out[k] = [];
     for (const k of ["done", "study", "notes", "retros", "workOff"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
     out.events = out.events.map((e) => {
-      const x = { cat: "work", allDay: false, skip: [], place: "", memo: "", dday: false, travelMin: 0, ...e };
+      const x = { cat: "work", allDay: false, skip: [], place: "", memo: "", dday: false, travelMin: 0, alertTime: "09:00", ...e };
       if (!Array.isArray(x.alerts)) x.alerts = e.alertMin != null && e.alertMin >= 0 ? [e.alertMin] : [];
       delete x.alertMin;
       x.repeat = { type: "none", days: [], until: "", ...(e.repeat || {}) };
@@ -339,7 +346,7 @@ function haruCore() {
 
   return {
     DOW, CATS, ROUTINE_COLORS, HOLIDAYS, holiday, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
-    fmtDur, fmtHM, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
+    fmtDur, fmtHM, alertLabel, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
     dayStudy, streak, freeSlots, conflicts, upcomingDdays, isPaused, merge3, workBlock, weekStart, logMinutes, weekMinutes, examPlans, reviewsDue,
   };
 }

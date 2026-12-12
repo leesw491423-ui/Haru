@@ -383,7 +383,8 @@ function viewStudy() {
 function viewRoutine() {
   const r = S.routine;
   const durs = [10, 15, 20, 25, 30, 40, 45, 50, 60, 90, 120, 180];
-  const alerts = [[-1, "알림 없음"], [0, "정시"], [5, "5분 전"], [10, "10분 전"], [15, "15분 전"], [30, "30분 전"]];
+  const alerts = [[-1, "알림 없음"], ...[0, 1, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120].map((m) => [m, Core.alertLabel(m)])];
+  if (r.alertMin != null && !alerts.some(([v]) => v === r.alertMin)) alerts.push([r.alertMin, Core.alertLabel(r.alertMin)]);
   return `<div class="col">
   <div class="top"><button class="link" data-a="closeScreen">취소</button><h2>${r.id ? "루틴 수정" : "새 공부 루틴"}</h2><button class="link b" data-a="saveRoutine">저장</button></div>
   <input class="input" id="rSubject" placeholder="과목 (예: 영어 단어)" value="${esc(r.subject)}" data-in="r.subject">
@@ -409,7 +410,8 @@ function viewRoutine() {
 }
 
 // ---------- 일정 추가·수정 ----------
-const ALERT_CHOICES = [[0, "정시"], [5, "5분 전"], [10, "10분 전"], [30, "30분 전"], [60, "1시간 전"], [1440, "1일 전"]];
+const ALERT_CHOICES = [0, 5, 10, 30, 60, 1440];
+const ALERT_CHOICES_ALLDAY = [0, 1440, 2880, 10080];
 function viewEditor() {
   const { ev, occDate } = S.edit;
   const r = ev.repeat;
@@ -441,7 +443,7 @@ function viewEditor() {
     ${r.type === "weekly" || r.type === "biweekly" ? `<div class="chips">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<button class="chip blue ${r.days.includes(i) ? "on" : ""}" data-a="evDay" data-d="${i}" style="flex:1;min-width:40px">${DOW[i]}</button>`).join("")}</div>` : ""}
     ${isRepeat ? optDate("반복 끝나는 날", r.until || "", "ev.until", ymd(addDays(parseYmd(ev.date), 30)), "padding:0;border:none") : ""}
     <div class="sub">알림 (여러 개 고를 수 있어요)</div>
-    <div class="chips">${ALERT_CHOICES.map(([m, t]) => `<button class="chip blue ${ev.alerts.includes(m) ? "on" : ""}" data-a="evAlert" data-m="${m}">${t}</button>`).join("")}</div>
+    ${alertPicker(ev)}
     <div class="field" style="padding:4px 0 0;border:none"><span>홈에 D-day로 표시</span><label class="switch"><input type="checkbox" ${ev.dday ? "checked" : ""} data-in="ev.dday"><span></span></label></div>
   </div>
   <textarea class="input" placeholder="메모 (선택)" data-in="ev.memo">${esc(ev.memo)}</textarea>
@@ -450,6 +452,22 @@ function viewEditor() {
   ${ev.id && isRepeat && occDate ? `<button class="btn full" data-a="skipOnce">${occDate.slice(5).replace("-", "/")} 이날만 건너뛰기</button>` : ""}
   ${ev.id ? `<button class="btn full danger ${S.confirmDel ? "confirm" : ""}" data-a="delEvent">${S.confirmDel ? "한 번 더 누르면 삭제돼요" : isRepeat ? "반복 일정 전체 삭제" : "일정 삭제"}</button>` : ""}
 </div>`;
+}
+
+
+// 알림 고르기: 자주 쓰는 시간 + 직접 입력
+function alertPicker(ev) {
+  const presets = ev.allDay ? ALERT_CHOICES_ALLDAY : ALERT_CHOICES;
+  const custom = ev.alerts.filter((m) => !presets.includes(m));
+  const units = ev.allDay ? [["day", "일 전"], ["hour", "시간 전"]] : [["min", "분 전"], ["hour", "시간 전"], ["day", "일 전"]];
+  return `<div class="chips">${presets.map((m) => `<button class="chip blue ${ev.alerts.includes(m) ? "on" : ""}" data-a="evAlert" data-m="${m}">${Core.alertLabel(m, ev.allDay)}</button>`).join("")}
+    ${custom.map((m) => `<button class="chip blue on" data-a="evAlert" data-m="${m}" aria-label="${Core.alertLabel(m, ev.allDay)} 알림 빼기">${Core.alertLabel(m, ev.allDay)} ✕</button>`).join("")}</div>
+  <div class="row" style="gap:6px">
+    <input class="input" type="number" inputmode="numeric" min="1" max="999" id="alertNum" placeholder="직접" style="width:76px;padding:9px 10px">
+    <select class="input" id="alertUnit" style="width:auto;padding:9px 10px">${units.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select>
+    <button class="btn" data-a="addAlert" style="padding:10px 12px">알림 추가</button>
+  </div>
+  ${ev.allDay ? `<label class="field" style="padding:0;border:none"><span>알림 받을 시각</span><input type="time" value="${ev.alertTime || "09:00"}" data-in="ev.alertTime"></label><div class="mini">하루 종일 일정은 이 시각에 알려줘요 (예: 1일 전 → 전날 ${ev.alertTime || "09:00"})</div>` : ""}`;
 }
 
 function conflictHtml() {
@@ -1013,6 +1031,15 @@ const A = {
     render();
   },
   evDay(el) { const d = +el.dataset.d, a = S.edit.ev.repeat.days; const i = a.indexOf(d); i >= 0 ? a.splice(i, 1) : a.push(d); render(); },
+  addAlert() {
+    const n = parseInt((document.getElementById("alertNum") || {}).value, 10);
+    const unit = (document.getElementById("alertUnit") || {}).value;
+    if (!n || n < 1) { toast("숫자를 넣어주세요"); return; }
+    const m = n * (unit === "day" ? 1440 : unit === "hour" ? 60 : 1);
+    if (m > 60 * 24 * 60) { toast("60일 전까지만 돼요"); return; }
+    const a = S.edit.ev.alerts; if (!a.includes(m)) a.push(m); a.sort((x, y) => y - x);
+    render(); toast(`${Core.alertLabel(m, S.edit.ev.allDay)} 알림을 넣었어요`);
+  },
   evAlert(el) { const m = +el.dataset.m, a = S.edit.ev.alerts; const i = a.indexOf(m); i >= 0 ? a.splice(i, 1) : a.push(m); a.sort((x, y) => y - x); render(); },
   quickFill() {
     const q = document.getElementById("quick"); if (!q || !q.value.trim()) return;
@@ -1130,6 +1157,7 @@ function onInput(el, final) {
     if (f === "until") ev.repeat.until = v; else if (f === "travelMin" || f === "examGoalMin") ev[f] = +v; else ev[f] = v;
     if (final && f === "endDate" && v && v < ev.date) { ev.endDate = ""; toast("끝나는 날은 시작 날짜보다 뒤여야 해요"); render(); return; }
     if (final && f === "date" && ev.endDate && ev.endDate < v) { ev.endDate = ""; render(); return; }
+    if (final && f === "alertTime") { render(); return; }
     if (final && ["allDay", "date", "start", "end"].includes(f)) {
       if (f === "start") {
         // 시작을 옮기면 길이는 그대로 두고 종료도 같이 옮김
@@ -1138,7 +1166,7 @@ function onInput(el, final) {
         if (ev.end) ev.end = fromMin(Math.min(toMin(v) + (len > 0 ? len : 60), 23 * 60 + 59));
         S.edit.prevStart = v;
       }
-      if (f === "allDay") render(); else { const c = document.getElementById("conflict"); if (c) c.innerHTML = conflictHtml(); if (f === "start") render(); }
+      if (f === "allDay") { ev.alerts = v ? (ev.alerts.filter((m) => m % 1440 === 0).length ? ev.alerts.filter((m) => m % 1440 === 0) : [0]) : [10]; render(); } else { const c = document.getElementById("conflict"); if (c) c.innerHTML = conflictHtml(); if (f === "start") render(); }
     }
   } else if (k.startsWith("device.") && final) {
     device[k.slice(7)] = el.type === "checkbox" ? v : String(v).trim() || device.name;

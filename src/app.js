@@ -166,11 +166,12 @@ function buildNotifications(data, device) {
       const base = C.parseYmd(key);
       if (it.kind === "event") {
         const startAt = new Date(base);
-        if (it.allDay) startAt.setHours(9, 0, 0, 0); else startAt.setHours(0, it.startMin, 0, 0);
+        // 하루 종일 일정은 '알림 시각'(기본 09:00)을 기준으로 당일·며칠 전에 알림
+        if (it.allDay) startAt.setHours(0, C.toMin(it.src.alertTime || "09:00"), 0, 0); else startAt.setHours(0, it.startMin, 0, 0);
         for (const m of it.src.alerts || []) {
           const at = new Date(startAt.getTime() - m * 60000);
           if (at <= now) continue;
-          const when = m === 0 ? "지금" : m >= 1440 ? `${Math.round(m / 1440)}일 뒤` : m >= 60 ? `${m / 60}시간 뒤` : `${m}분 뒤`;
+          const when = it.allDay ? (m === 0 ? "오늘" : m % 1440 === 0 ? `${m / 1440}일 뒤` : `${C.fmtDur(m)} 뒤`) : m === 0 ? "지금" : m % 1440 === 0 ? `${m / 1440}일 뒤` : `${C.fmtDur(m)} 뒤`;
           out.push({ id: `ev-${it.id}-${key}-${m}`, at, title: it.title, body: it.allDay ? `${when} · 하루 종일` : `${when} ${it.start}${it.place ? " · " + it.place : ""}`, snooze: m > 0 });
         }
         // 이동 시간이 있으면 출발 알림
