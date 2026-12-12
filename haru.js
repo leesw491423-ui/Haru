@@ -1,12 +1,12 @@
 // =============================================
 // 하루 — 공부 · 일정 통합 앱 (Scriptable)
-// v0.6.1
+// v0.6.2
 // 이 파일은 자동 업데이트돼요. 직접 고치지 마세요.
 // 소스: github.com/leesw491423-ui/haru (src/)
 // =============================================
 
 const APP = "하루";
-const VERSION = "0.6.1";
+const VERSION = "0.6.2";
 
 // 공용 로직: Scriptable(알림·위젯)과 화면(웹뷰) 양쪽에서 같은 코드를 씀
 function haruCore() {
@@ -899,7 +899,11 @@ async function main() {
   let isClosed = false;
   const queue = [];
   // 시간 제한이 있는 웹뷰 호출 (화면이 닫힌 뒤엔 응답이 안 올 수 있음)
-  const evalJS = (code, ms = 4000) => Promise.race([wv.evaluateJavaScript(code), new Promise((_, rej) => setTimeout(() => rej(new Error("화면 응답 없음")), ms))]);
+  // Scriptable에는 setTimeout이 없어서 Timer를 씀
+  const evalJS = (code, ms = 4000) => Promise.race([
+    wv.evaluateJavaScript(code),
+    new Promise((_, rej) => { try { Timer.schedule(ms, false, () => rej(new Error("화면 응답 없음"))); } catch (_) {} }),
+  ]);
   wv.shouldAllowRequest = (req) => {
     const url = String(req.url || "");
     if (url.startsWith("haru://")) {
