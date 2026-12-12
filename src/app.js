@@ -62,7 +62,7 @@ async function loadData() {
 }
 
 // 저장 전에 지금 파일을 백업하고, 빈 데이터로 내용 있는 파일을 덮어쓰지 않음
-function saveData(data, device, force) {
+function saveData(data, device, force, reason) {
   let current = null;
   try { if (fmC.fileExists(DATA_PATH) && (!usingCloud || fmC.isFileDownloaded(DATA_PATH))) current = JSON.parse(fmC.readString(DATA_PATH)); } catch (_) {}
   if (!force && !hasContent(data) && (hasContent(current) || lastLoadFailed)) {
@@ -70,11 +70,31 @@ function saveData(data, device, force) {
     console.log("빈 데이터 저장을 막았어요");
     return false;
   }
-  if (hasContent(current)) snapshot(current);
+  if (hasContent(current)) { snapshot(current); trashRemoved(current, data, device, reason || "save"); }
   data.meta.updatedAt = new Date().toISOString();
   data.meta.updatedBy = device.name;
   fmC.writeString(DATA_PATH, JSON.stringify(data));
   return true;
+}
+
+// ---------- 최근 삭제 (휴지통) ----------
+// 저장할 때 파일에서 빠지는 일정·루틴·할 일을 30일 동안 따로 보관 → 실수든 오류든 되돌릴 수 있음
+const TRASH_PATH = fmC.joinPath(cloudDir, "trash.json");
+function readTrash() {
+  try { if (fmC.fileExists(TRASH_PATH) && (!usingCloud || fmC.isFileDownloaded(TRASH_PATH))) return JSON.parse(fmC.readString(TRASH_PATH)) || []; } catch (_) {}
+  return [];
+}
+function writeTrash(list) {
+  const cut = Date.now() - 30 * 86400000;
+  try { fmC.writeString(TRASH_PATH, JSON.stringify(list.filter((x) => new Date(x.at).getTime() > cut).slice(-200))); } catch (_) {}
+}
+function trashRemoved(before, after, device, reason) {
+  const out = [];
+  for (const kind of ["events", "routines", "todos"]) {
+    const keep = new Set((after[kind] || []).map((x) => x.id));
+    for (const item of before[kind] || []) if (!keep.has(item.id)) out.push({ kind, item, at: new Date().toISOString(), by: device.name, reason, v: VERSION });
+  }
+  if (out.length) writeTrash(readTrash().concat(out));
 }
 
 // 백업: 덮어쓰기 직전 내용을 1시간에 하나씩, 최근 72개 보관 (빈 데이터는 백업 안 함)
@@ -148,7 +168,7 @@ function syncDaljam(data, device) {
   if (data.settings.wakeTime !== dj.wake || data.settings.sleepTime !== dj.sleep) {
     data.settings.wakeTime = dj.wake;
     data.settings.sleepTime = dj.sleep;
-    saveData(data, device);
+    saveData(data, device, false, "달잠 연동");
   }
   return dj;
 }
@@ -378,7 +398,7 @@ async function handleAction(q, data, device) {
       const r = data.routines.find((x) => x.id === q.id);
       const log = data.study[q.key] || (data.study[q.key] = {});
       if (r && (log[q.id] || 0) < r.dur) { log["auto:" + q.id] = r.dur - (log[q.id] || 0); log[q.id] = r.dur; }
-      saveData(data, device);
+      saveData(data, device, false, "알림 완료");
     }
     return "완료로 기록했어요 👏";
   }
@@ -440,6 +460,7 @@ function buildHTML(data, device, open, toastMsg) {
     daljam: readDaljamPlan(),
     data, device, open: open || "today", version: VERSION, usingCloud, toast: toastMsg || null,
     backups: backupInfo(),
+    trash: readTrash().slice(-30).reverse(),
   };
   const json = JSON.stringify(boot).replace(/</g, "\\u003c");
   return `<!DOCTYPE html><html lang="ko"><head>
@@ -497,7 +518,7 @@ async function main() {
 
   // v1 데이터였다면 v2로 저장
   if (!lastLoadFailed && hasContent(data) && fmC.fileExists(DATA_PATH)) {
-    try { if ((await readCloud(DATA_PATH)).indexOf('"schema":2') < 0) saveData(data, device); } catch (_) {}
+    try { if ((await readCloud(DATA_PATH)).indexOf('"schema":2') < 0) saveData(data, device, false, "구조 변환"); } catch (_) {}
   }
   let base = clone(data);
   // 알림 예약은 한 번에 하나씩 (겹치면 중복 예약될 수 있음)
@@ -524,14 +545,14 @@ async function main() {
   const reload = async (openTab) => { await wv.loadHTML(buildHTML(data, device, openTab)); };
 
   // 화면 이 기기 변경 + 다른 기기 변경을 합쳐서 저장
-  async function mergeSave() {
+  async function mergeSave(reason) {
     const incoming = C.normalize(await pull("window.HARU.data"));
     let remote = await loadData();
     if (!hasContent(remote) && hasContent(base)) remote = base; // 파일을 못 읽었으면 다른 기기 변경 없음으로 처리
     const merged = C.normalize(C.merge3(base, incoming, remote));
     const changedByOther = JSON.stringify(merged) !== JSON.stringify({ ...incoming, meta: merged.meta });
     data = merged;
-    saveData(data, device);
+    saveData(data, device, false, reason || "화면 저장");
     base = clone(data);
     if (changedByOther) await run(`window.HARU.receive(${JSON.stringify(data).replace(/</g, "\\u003c")})`);
   }
@@ -564,7 +585,7 @@ async function main() {
         await mergeSave();
         await resched();
       } else if (cmd === "timer") {
-        await mergeSave();
+        await mergeSave("타이머");
         await scheduleTimerNotification(data.timer, device);
         if (!data.timer || !data.timer.running) await resched();
       } else if (cmd === "device") {
@@ -577,7 +598,7 @@ async function main() {
       } else if (cmd === "ping") {
         data = await loadData();
         data.meta.ping = { by: device.name, at: new Date().toISOString() };
-        saveData(data, device); base = clone(data);
+        saveData(data, device, false, "동기화 테스트"); base = clone(data);
         await reload("settings");
       } else if (cmd === "update") {
         device.lastUpdateCheck = Date.now(); saveDevice(device);
@@ -588,7 +609,19 @@ async function main() {
           const restored = C.normalize(JSON.parse(await readCloud(path)));
           fmC.writeString(fmC.joinPath(cloudDir, `before-restore-${Date.now()}.json`), JSON.stringify(data));
           data = restored;
-          saveData(data, device, true); base = clone(data);
+          saveData(data, device, true, "백업 복원"); base = clone(data);
+          await resched();
+          await reload("settings");
+        }
+      } else if (cmd === "untrash") {
+        const list = readTrash();
+        const i = list.findIndex((x) => x.at + "|" + x.item.id === arg);
+        if (i >= 0) {
+          const t = list[i];
+          data = await loadData();
+          if (!(data[t.kind] || []).some((x) => x.id === t.item.id)) data[t.kind].push(t.item);
+          saveData(data, device, true, "되돌리기"); base = clone(data);
+          list.splice(i, 1); writeTrash(list);
           await resched();
           await reload("settings");
         }

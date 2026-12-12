@@ -813,6 +813,13 @@ function viewSettings() {
     <div class="field"><span>동기화 테스트</span><span class="row" style="gap:8px"><span class="sub">${m.ping ? `${esc(m.ping.by)} · ${fmt(m.ping.at)}` : ""}</span><button class="link" data-a="send" data-cmd="ping">기록</button></span></div>
     <div class="field"><span>다른 기기 변경 불러오기</span><button class="link" data-a="send" data-cmd="refresh:settings">새로고침</button></div>
   </div>
+  <h2>최근 삭제 (30일 보관)</h2>
+  <div class="list">${BOOT.trash && BOOT.trash.length ? BOOT.trash.map((t) => {
+    const x = new Date(t.at), when = `${x.getMonth() + 1}/${x.getDate()} ${fromMin(x.getHours() * 60 + x.getMinutes())}`;
+    const name = t.item.title || t.item.subject || "(이름 없음)";
+    const kind = t.kind === "events" ? "일정" : t.kind === "routines" ? "루틴" : "할 일";
+    return `<div class="field"><span>${esc(name)}<div class="mini">${kind}${t.item.date ? " · " + t.item.date.slice(5).replace("-", "/") : ""} · ${when} ${esc(t.by || "")} · ${esc(t.reason || "")}</div></span><button class="link" data-a="send" data-cmd="untrash:${esc(t.at + "|" + t.item.id)}">되돌리기</button></div>`;
+  }).join("") : `<div class="empty">지워진 항목이 없어요.</div>`}</div>
   <h2>백업 (자동)</h2>
   <div class="hint">저장하기 직전 상태를 1시간에 하나씩 최근 72개 보관해요. 일정이 사라졌다면 개수가 맞는 백업을 골라 복원하세요.</div>
   <div class="list">${BOOT.backups.length ? BOOT.backups.map((b) => { const name = b.name.replace(".json", ""); const label = name.length > 10 ? `${name.slice(5, 10).replace("-", "/")} ${name.slice(11)}시` : name.slice(5).replace("-", "/"); return `<div class="field"><span>${label}<div class="mini">${b.ok ? `일정 ${b.events} · 루틴 ${b.routines} · 할 일 ${b.todos}` : "iCloud에서 내려받는 중"}</div></span><button class="link" data-a="send" data-cmd="restore:${esc(b.name)}">복원</button></div>`; }).join("") : `<div class="empty">아직 백업이 없어요. 저장하면 자동으로 만들어져요.</div>`}</div>
