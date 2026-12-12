@@ -73,7 +73,7 @@ textarea.input{min-height:64px;resize:vertical}
 .top{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:44px}
 .link{background:none;border:none;color:var(--blue);font-size:16px;padding:8px 0}
 .link.b{font-weight:800}
-.nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:5}
+.nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:5}
 .nav button{border:none;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:var(--sub);padding:9px 0 8px}
 .nav button.on{color:var(--blue);font-weight:700}
 .fab{position:fixed;right:18px;bottom:calc(80px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;border:none;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(37,99,235,.35);z-index:6}

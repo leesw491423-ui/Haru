@@ -23,7 +23,7 @@ with sync_playwright() as p:
     pg.select_option('[data-in="exMinPick"]','75'); print('wheel pick:', pg.evaluate("S.exMinPick"))
     shot('exercise')
     pg.click('[data-a=tab][data-tab=today]'); shot('today')
-    pg.click('[data-a=tab][data-tab=report]'); shot('report')
+    pg.click('[data-a=tab][data-tab=study]'); pg.click('[data-a=rview][data-v=record]'); shot('report')
     pg.click('[data-a=tab][data-tab=study]'); print('seg kept:', pg.evaluate("S.rseg"))
     pg.click('[data-a=rseg][data-v=study]'); print('study list has exercise?', '러닝' in pg.inner_text('#app'))
     d=json.loads(pg.evaluate("JSON.stringify(window.HARU.data)"))

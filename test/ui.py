@@ -60,7 +60,7 @@ with sync_playwright() as p:
     pg.click('[data-a=screen][data-s=search]')
     pg.fill('#searchBox','치과'); pg.dispatch_event('#searchBox','input'); shot('12search')
     pg.click('[data-a=closeScreen]')
-    pg.click('[data-a=tab][data-tab=report]'); shot('13report')
+    pg.click('[data-a=tab][data-tab=study]'); pg.click('[data-a=rview][data-v=record]'); shot('13report')
     pg.click('[data-a=reportMode][data-m=month]'); shot('13report_month')
     pg.click('[data-a=tab][data-tab=settings]'); shot('14settings')
     pg.click('[data-a=screen][data-s=wrapup]'); shot('15wrapup')

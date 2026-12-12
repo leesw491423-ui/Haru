@@ -41,9 +41,12 @@ with sync_playwright() as p:
     pg.fill('#moveTime','14:00'); shot('plan_move'); pg.click('[data-a=applyMove]'); shot('plan_after')
     pg.click('[data-a=closeScreen]')
     # 9,10 리포트
-    pg.click('[data-a=tab][data-tab=report]')
-    pg.fill('[data-in="retro.good"]','매일 영어 함'); pg.dispatch_event('[data-in="retro.good"]','change')
+    pg.click('[data-a=tab][data-tab=study]'); pg.click('[data-a=rview][data-v=record]')
     shot('report')
+    pg.click('[data-a=tab][data-tab=settings]'); pg.click('[data-a=screen][data-s=wrapup]')
+    if pg.query_selector('[data-a=retroOpen]'): pg.click('[data-a=retroOpen]')
+    pg.fill('[data-in="retro.good"]','매일 영어 함'); pg.dispatch_event('[data-in="retro.good"]','change'); pg.wait_for_timeout(1000)
+    shot('wrap_retro'); pg.click('[data-a=closeScreen]')
     # 5 근무, 12 export 버튼
     pg.click('[data-a=tab][data-tab=settings]'); pg.check('[data-in="set.workOn"]', force=True); shot('settings')
     pg.click('[data-a=send][data-cmd=export]')
