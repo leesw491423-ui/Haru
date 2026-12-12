@@ -28,8 +28,19 @@ function flush() {
   if (window.HARU_TEST) window.HARU_TEST.push(a); else location.href = "haru://" + encodeURIComponent(a);
   setTimeout(flush, 150);
 }
-function save(msg) { window.HARU.data = data; go("save"); if (msg) toast(msg); }
-function saveTimer() { window.HARU.data = data; go("timer"); }
+// 저장 확인: 4초 안에 Scriptable이 "저장됨"을 알려주지 않으면 경고 (스크립트가 꺼진 화면에서 저장하는 경우 등)
+let ackTimer = null;
+function expectAck() {
+  clearTimeout(ackTimer);
+  ackTimer = setTimeout(() => {
+    let el = document.getElementById("saveWarn");
+    if (!el) { el = document.createElement("div"); el.id = "saveWarn"; el.className = "savewarn"; document.body.appendChild(el); }
+    el.innerHTML = "⚠️ 저장이 안 되고 있어요. 하루를 X로 닫고 다시 열어주세요.";
+  }, 4000);
+}
+window.HARU.ack = () => { clearTimeout(ackTimer); const el = document.getElementById("saveWarn"); if (el) el.remove(); };
+function save(msg) { window.HARU.data = data; go("save"); expectAck(); if (msg) toast(msg); }
+function saveTimer() { window.HARU.data = data; go("timer"); expectAck(); }
 function saveDevice() { window.HARU.device = device; go("device"); }
 
 let toastT;
@@ -1207,8 +1218,6 @@ document.addEventListener("keydown", (e) => {
   if (k === "quick") { e.preventDefault(); A.quickFill(); }
   if (k === "todoText") { e.preventDefault(); A.addTodo(); }
 });
-// 다른 앱으로 나가면 스크립트를 끝냄 → 홈 화면 아이콘을 다시 눌러도 "이미 실행 중" 오류가 안 남
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") go("close"); });
 // 1분마다 오늘 화면 갱신 (지금/다음)
 setInterval(() => { if (!S.screen && (S.tab === "today")) render(); }, 60000);
 

@@ -113,3 +113,5 @@ textarea.input{min-height:64px;resize:vertical}
 .toast.show{opacity:1}
 .empty{color:var(--sub);text-align:center;padding:18px 0;font-size:14px;line-height:1.6}
 .err{color:#dc2626;font-size:14px;min-height:18px}
+
+.savewarn{position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));background:#dc2626;color:#fff;border-radius:14px;padding:12px 14px;font-size:14px;font-weight:700;z-index:40;text-align:center}

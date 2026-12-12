@@ -529,24 +529,34 @@ async function main() {
   const wv = new WebView();
   // 화면 버튼 → haru://동작 주소 → 여기서 가로채 차례대로 처리
   let resolver = null;
+  let isClosed = false;
   const queue = [];
+  // 시간 제한이 있는 웹뷰 호출 (화면이 닫힌 뒤엔 응답이 안 올 수 있음)
+  const evalJS = (code, ms = 4000) => Promise.race([wv.evaluateJavaScript(code), new Promise((_, rej) => setTimeout(() => rej(new Error("화면 응답 없음")), ms))]);
   wv.shouldAllowRequest = (req) => {
     const url = String(req.url || "");
     if (url.startsWith("haru://")) {
       const action = decodeURIComponent(url.slice("haru://".length));
-      if (resolver) { const r = resolver; resolver = null; r(action); } else queue.push(action);
+      const item = { action };
+      // 저장 요청이 오는 순간 바로 데이터를 받아둠 → 그 직후 화면을 닫아도 저장됨
+      if (action === "save" || action === "timer") item.payload = evalJS("JSON.stringify(window.HARU.data)").catch(() => null);
+      if (action === "device") item.payload = evalJS("JSON.stringify(window.HARU.device)").catch(() => null);
+      if (resolver) { const r = resolver; resolver = null; r(item); } else queue.push(item);
       return false;
     }
     return true;
   };
-  const nextAction = () => queue.length ? Promise.resolve(queue.shift()) : new Promise((res) => (resolver = res));
-  const pull = async (expr) => JSON.parse(await wv.evaluateJavaScript(`JSON.stringify(${expr})`));
-  const run = async (code) => { try { await wv.evaluateJavaScript(`(function(){ ${code} })(); 0`); } catch (_) {} };
+  const nextItem = () => queue.length ? Promise.resolve(queue.shift()) : isClosed ? Promise.resolve(null) : new Promise((res) => (resolver = res));
+  const pull = async (expr) => JSON.parse(await evalJS(`JSON.stringify(${expr})`));
+  const run = async (code) => { if (isClosed) return; try { await evalJS(`(function(){ ${code} })(); 0`, 3000); } catch (_) {} };
   const reload = async (openTab) => { await wv.loadHTML(buildHTML(data, device, openTab)); };
 
   // 화면 이 기기 변경 + 다른 기기 변경을 합쳐서 저장
-  async function mergeSave(reason) {
-    const incoming = C.normalize(await pull("window.HARU.data"));
+  async function mergeSave(reason, payload) {
+    let raw = payload ? await payload : null;
+    if (!raw && !isClosed) raw = await evalJS("JSON.stringify(window.HARU.data)");
+    if (!raw) throw new Error("화면의 데이터를 받지 못해 저장하지 못했어요");
+    const incoming = C.normalize(JSON.parse(raw));
     let remote = await loadData();
     if (!hasContent(remote) && hasContent(base)) remote = base; // 파일을 못 읽었으면 다른 기기 변경 없음으로 처리
     const merged = C.normalize(C.merge3(base, incoming, remote));
@@ -555,10 +565,11 @@ async function main() {
     saveData(data, device, false, reason || "화면 저장");
     base = clone(data);
     if (changedByOther) await run(`window.HARU.receive(${JSON.stringify(data).replace(/</g, "\\u003c")})`);
+    await run("window.HARU.ack && window.HARU.ack()");
   }
 
   await wv.loadHTML(buildHTML(data, device, open, toastMsg));
-  const closed = wv.present(true).then(() => null);
+  wv.present(true).then(() => { isClosed = true; if (resolver) { const r = resolver; resolver = null; r(null); } });
 
   // 화면을 먼저 띄우고 나서 알림 예약·업데이트 확인 (실행이 빨라짐)
   (async () => {
@@ -570,28 +581,29 @@ async function main() {
     }
   })();
 
+  // 화면을 닫아도 이미 들어온 요청(특히 저장)은 끝까지 처리
   while (true) {
-    const action = await Promise.race([closed, nextAction()]);
-    if (action === null) break;
+    const item = await nextItem();
+    if (!item) break;
+    const action = item.action;
     const [cmd, ...rest] = action.split(":");
+    if (isClosed && !["save", "timer", "device"].includes(cmd)) continue;
     const arg = rest.join(":");
     try {
       if (cmd === "close") {
-        // 앱을 떠났을 때만 종료 (돌아와서 늦게 도착한 요청이면 무시)
-        let state = "hidden";
-        try { state = await wv.evaluateJavaScript("document.visibilityState"); } catch (_) {}
-        if (state !== "visible") break;
+        // (예전 버전 화면이 보내던 요청) 무시
       } else if (cmd === "save") {
-        await mergeSave();
-        await resched();
+        await mergeSave("화면 저장", item.payload);
+        resched(); // 알림 예약은 뒤에서 (다음 저장을 기다리게 하지 않음)
       } else if (cmd === "timer") {
-        await mergeSave("타이머");
+        await mergeSave("타이머", item.payload);
         await scheduleTimerNotification(data.timer, device);
-        if (!data.timer || !data.timer.running) await resched();
+        if (!data.timer || !data.timer.running) resched();
       } else if (cmd === "device") {
-        Object.assign(device, await pull("window.HARU.device"));
+        const raw = await item.payload;
+        if (raw) Object.assign(device, JSON.parse(raw));
         saveDevice(device);
-        await resched();
+        resched();
       } else if (cmd === "refresh") {
         data = await loadData(); base = clone(data);
         await reload(arg || "today");
@@ -649,5 +661,6 @@ async function main() {
       const a = new Alert(); a.title = "문제가 생겼어요"; a.message = String(e); a.addAction("확인"); await a.present();
     }
   }
+  try { await chain; } catch (_) {}
   Script.complete();
 }
