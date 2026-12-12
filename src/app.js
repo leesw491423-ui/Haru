@@ -19,38 +19,73 @@ async function readCloud(path) {
   return fmC.readString(path);
 }
 
+// 데이터에 실제 내용이 있는지 (빈 데이터로 덮어쓰기 방지용)
+function hasContent(d) {
+  return !!d && ((d.events || []).length + (d.routines || []).length + (d.todos || []).length + Object.keys(d.study || {}).length) > 0;
+}
+let lastLoadFailed = false;
+
+// 가장 최근의 내용 있는 백업
+async function newestBackup() {
+  for (const name of listBackups()) {
+    try {
+      const d = JSON.parse(await readCloud(fmC.joinPath(backupDir, name)));
+      if (hasContent(d)) return { name, data: C.normalize(d) };
+    } catch (_) {}
+  }
+  return null;
+}
+
 async function loadData() {
-  if (!fmC.fileExists(DATA_PATH)) return C.emptyData();
+  lastLoadFailed = false;
+  if (!fmC.fileExists(DATA_PATH)) {
+    // 파일이 안 보이는데 백업이 있으면 (iCloud가 아직 안 내려받은 경우 등) 백업에서 불러옴
+    const b = await newestBackup();
+    if (b) { lastLoadFailed = true; return b.data; }
+    return C.emptyData();
+  }
   try {
     return C.normalize(JSON.parse(await readCloud(DATA_PATH)));
   } catch (e) {
-    const backup = fmC.joinPath(cloudDir, `data-broken-${Date.now()}.json`);
-    try { fmC.copy(DATA_PATH, backup); } catch (_) {}
+    lastLoadFailed = true;
+    try { fmC.copy(DATA_PATH, fmC.joinPath(cloudDir, `data-broken-${Date.now()}.json`)); } catch (_) {}
+    const b = await newestBackup();
     if (!config.runsInWidget) {
       const a = new Alert();
       a.title = "데이터를 읽지 못했어요";
-      a.message = "기존 파일은 백업해 두었어요. 설정 › 백업에서 복원할 수 있어요.";
+      a.message = b ? `iCloud 파일을 읽지 못해 ${b.name.replace(".json", "")} 백업을 불러왔어요. 원래 파일은 따로 보관했어요.` : "원래 파일은 따로 보관했어요. 설정 › 백업에서 복원할 수 있어요.";
       a.addAction("확인");
       await a.present();
     }
-    return C.emptyData();
+    return b ? b.data : C.emptyData();
   }
 }
 
-function saveData(data, device) {
+// 저장 전에 지금 파일을 백업하고, 빈 데이터로 내용 있는 파일을 덮어쓰지 않음
+function saveData(data, device, force) {
+  let current = null;
+  try { if (fmC.fileExists(DATA_PATH) && (!usingCloud || fmC.isFileDownloaded(DATA_PATH))) current = JSON.parse(fmC.readString(DATA_PATH)); } catch (_) {}
+  if (!force && !hasContent(data) && (hasContent(current) || lastLoadFailed)) {
+    try { fmC.writeString(fmC.joinPath(cloudDir, `data-blocked-${Date.now()}.json`), JSON.stringify(data)); } catch (_) {}
+    console.log("빈 데이터 저장을 막았어요");
+    return false;
+  }
+  if (hasContent(current)) snapshot(current);
   data.meta.updatedAt = new Date().toISOString();
   data.meta.updatedBy = device.name;
   fmC.writeString(DATA_PATH, JSON.stringify(data));
-  dailyBackup(data);
+  return true;
 }
 
-// 하루에 한 번 자동 백업, 최근 14개 보관
-function dailyBackup(data) {
+// 백업: 덮어쓰기 직전 내용을 1시간에 하나씩, 최근 72개 보관 (빈 데이터는 백업 안 함)
+function snapshot(d) {
   try {
-    const name = `${C.ymd(new Date())}.json`;
-    fmC.writeString(fmC.joinPath(backupDir, name), JSON.stringify(data));
+    const now = new Date();
+    const name = `${C.ymd(now)}-${C.pad(now.getHours())}.json`;
+    const path = fmC.joinPath(backupDir, name);
+    if (!fmC.fileExists(path)) fmC.writeString(path, JSON.stringify(d));
     const files = fmC.listContents(backupDir).filter((f) => f.endsWith(".json")).sort();
-    while (files.length > 14) fmC.remove(fmC.joinPath(backupDir, files.shift()));
+    while (files.length > 72) fmC.remove(fmC.joinPath(backupDir, files.shift()));
   } catch (_) {}
 }
 
@@ -439,7 +474,9 @@ async function main() {
   if (q.act) toastMsg = await handleAction(q, data, device);
 
   // v1 데이터였다면 v2로 저장
-  if (!fmC.fileExists(DATA_PATH) || (await readCloud(DATA_PATH)).indexOf('"schema":2') < 0) saveData(data, device);
+  if (!lastLoadFailed && hasContent(data) && fmC.fileExists(DATA_PATH)) {
+    try { if ((await readCloud(DATA_PATH)).indexOf('"schema":2') < 0) saveData(data, device); } catch (_) {}
+  }
   let base = clone(data);
   // 알림 예약은 한 번에 하나씩 (겹치면 중복 예약될 수 있음)
   let chain = Promise.resolve();
@@ -467,7 +504,8 @@ async function main() {
   // 화면 이 기기 변경 + 다른 기기 변경을 합쳐서 저장
   async function mergeSave() {
     const incoming = C.normalize(await pull("window.HARU.data"));
-    const remote = await loadData();
+    let remote = await loadData();
+    if (!hasContent(remote) && hasContent(base)) remote = base; // 파일을 못 읽었으면 다른 기기 변경 없음으로 처리
     const merged = C.normalize(C.merge3(base, incoming, remote));
     const changedByOther = JSON.stringify(merged) !== JSON.stringify({ ...incoming, meta: merged.meta });
     data = merged;
@@ -528,7 +566,7 @@ async function main() {
           const restored = C.normalize(JSON.parse(await readCloud(path)));
           fmC.writeString(fmC.joinPath(cloudDir, `before-restore-${Date.now()}.json`), JSON.stringify(data));
           data = restored;
-          saveData(data, device); base = clone(data);
+          saveData(data, device, true); base = clone(data);
           await resched();
           await reload("settings");
         }

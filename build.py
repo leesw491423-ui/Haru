@@ -1,5 +1,5 @@
 import json, re
-V = "0.5.2"
+V = "0.5.3"
 core = open("src/core.js").read()
 app = open("src/app.js").read()
 css = open("src/page.css").read()
