@@ -1,5 +1,16 @@
 :root{--bg:#f4f5f8;--card:#fff;--text:#16181d;--sub:#5b6170;--line:#eef0f3;--btn:#eef0f3;--blue:#2563eb;--green:#059669;--orange:#c2410c;--red:#b91c1c;--chip:#e5e7eb}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#1a1d24;--text:#f1f3f7;--sub:#9aa1ad;--line:#2a2e37;--btn:#252a33;--chip:#2a2e37}}
+@media (prefers-color-scheme:dark){
+:root{--bg:#0b0d11;--card:#171a21;--text:#eef1f6;--sub:#9aa3b2;--line:#262b35;--btn:#232833;--chip:#2c323d;--blue:#4f86f7;--green:#10b981}
+.warn{background:#3a2a10;color:#fcd9a0}
+.hint{background:#16233f;color:#a9c3ff}
+.pill{background:#3a2a10;color:#fbbf24}
+.cal .today .n{background:#1d2b4d;color:#8fb2ff}
+.chip.on{background:#eef1f6;color:#0b0d11}
+.now{background:#2b5fd9}
+.toast{background:#eef1f6;color:#0b0d11}
+.night{background:#141236}
+input[type=date],input[type=time],select{color-scheme:dark}
+}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);font:16px -apple-system,system-ui,"Apple SD Gothic Neo",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit}

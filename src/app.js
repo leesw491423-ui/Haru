@@ -79,10 +79,23 @@ function readDaljamPlan() {
     return { wake, sleep: bedMin === 0 ? "24:00" : C.fromMin(bedMin), targetMin: target };
   } catch (_) { return null; }
 }
+// 달잠(Scriptable) 출근 기록에서 휴무로 표시한 날 읽기 (오늘~7일)
+function readDaljamOff(data) {
+  try {
+    const off = {};
+    for (let i = 0; i < 8; i++) {
+      const key = C.ymd(C.addDays(new Date(), i));
+      const k = "daljam.personal.v1.work." + key;
+      if (Keychain.contains(k)) { const r = JSON.parse(Keychain.get(k)); if (r && r.off === true) off[key] = true; }
+    }
+    data.workOff = off;
+  } catch (_) {}
+}
 // '달잠 따라가기'가 켜져 있으면 하루의 기상·취침 시각을 달잠 계획에 맞춤
 function syncDaljam(data, device) {
   const dj = readDaljamPlan();
-  if (!dj || data.settings.useDaljam === false) return dj;
+  readDaljamOff(data);
+  if (!dj || data.settings.useDaljam !== true) return dj; // 직접 켰을 때만 따라감
   if (data.settings.wakeTime !== dj.wake || data.settings.sleepTime !== dj.sleep) {
     data.settings.wakeTime = dj.wake;
     data.settings.sleepTime = dj.sleep;
@@ -111,6 +124,11 @@ function buildNotifications(data, device) {
           const when = m === 0 ? "지금" : m >= 1440 ? `${Math.round(m / 1440)}일 뒤` : m >= 60 ? `${m / 60}시간 뒤` : `${m}분 뒤`;
           out.push({ id: `ev-${it.id}-${key}-${m}`, at, title: it.title, body: it.allDay ? `${when} · 하루 종일` : `${when} ${it.start}${it.place ? " · " + it.place : ""}`, snooze: m > 0 });
         }
+        // 이동 시간이 있으면 출발 알림
+        if (!it.allDay && it.src.travelMin > 0) {
+          const at = new Date(startAt.getTime() - it.src.travelMin * 60000);
+          if (at > now) out.push({ id: `go-${it.id}-${key}`, at, title: `출발할 시간이에요 · ${it.title}`, body: `${it.start} 시작${it.place ? " · " + it.place : ""} · 이동 ${it.src.travelMin}분`, snooze: true });
+        }
       } else {
         const m = it.src.alertMin ?? 5;
         if (m < 0) continue;
@@ -119,12 +137,19 @@ function buildNotifications(data, device) {
         out.push({ id: `st-${it.id}-${key}`, at, title: `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}`, doneId: it.id, doneKey: key, snooze: true });
       }
     }
-    // 하루 마무리 알림
+    // 복습 알림
+    if (data.settings.reviewOn) {
+      const due = C.reviewsDue(data, key).filter((r) => r.due === key || i === 0);
+      const at = new Date(day); at.setHours(0, C.toMin(data.settings.reviewTime), 0, 0);
+      if (due.length && at > now) out.push({ id: `rv-${key}`, at, title: `복습할 것 ${due.length}개`, body: due.slice(0, 3).map((r) => r.title).join(", "), url: "study" });
+    }
+    // 하루 마무리 알림 (일요일엔 주간 회고도)
     if (data.settings.wrapupOn && device.wrapup !== false) {
       const at = new Date(day); const wm = C.toMin(data.settings.wrapupTime);
       at.setHours(0, wm, 0, 0);
       if (at > now) {
-        out.push({ id: `wrap-${key}`, at, title: "하루 마무리", body: "오늘 한 일을 확인하고 못 끝낸 일을 내일로 넘겨요.", url: "wrapup" });
+        const sun = day.getDay() === 0;
+        out.push({ id: `wrap-${key}`, at, title: sun ? "하루 마무리 · 주간 회고" : "하루 마무리", body: sun ? "이번 주를 돌아보고 다음 주 계획을 확인해요." : "오늘 한 일을 확인하고 못 끝낸 일을 내일로 넘겨요.", url: "wrapup" });
       }
     }
   }
@@ -265,6 +290,33 @@ function buildWidget(data) {
   if (dd) addLine(w, `${dd.title} ${dd.n === 0 ? "D-day" : "D-" + dd.n}`, 11, new Color("#b91c1c"), true);
   return w;
   function nowMin() { return now.getHours() * 60 + now.getMinutes(); }
+}
+
+// ---------- CSV 내보내기 ----------
+function csv(rows) {
+  return "\ufeff" + rows.map((r) => r.map((v) => { const t = String(v ?? ""); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(",")).join("\n");
+}
+async function exportCSV(data) {
+  const name = (id) => (data.routines.find((r) => r.id === id) || data.events.find((e) => e.id === id) || { subject: id === "free" ? "자유 공부" : "기타" });
+  const label = (id) => { const x = name(id); return x.subject || x.title; };
+  const study = [["날짜", "과목", "공부 시간(분)", "완료", "메모"]];
+  for (const key of Object.keys(data.study).sort()) {
+    const log = data.study[key];
+    for (const [id, m] of Object.entries(log)) {
+      if (id.startsWith("auto:")) continue;
+      const memo = (data.notes[key] || []).filter((n) => n.sid === id).map((n) => n.text).join(" / ");
+      study.push([key, label(id), m, (data.done[key] || []).includes(id) ? "O" : "", memo]);
+    }
+  }
+  const events = [["제목", "분류", "날짜", "끝나는 날", "시작", "종료", "하루 종일", "반복", "장소", "메모"]];
+  for (const e of data.events) events.push([e.title, (C.CATS[e.cat] || {}).name || "", e.date, e.endDate || "", e.allDay ? "" : e.start, e.allDay ? "" : e.end || "", e.allDay ? "O" : "", C.repeatLabel(e), e.place, e.memo]);
+  const todos = [["할 일", "마감", "완료"]];
+  for (const t of data.todos) todos.push([t.title, t.due || "", t.done ? "O" : ""]);
+  const fm = FileManager.local(), dir = fm.temporaryDirectory(), stamp = C.ymd(new Date());
+  const files = [["하루-공부기록", study], ["하루-일정", events], ["하루-할일", todos]].map(([n, rows]) => {
+    const p = fm.joinPath(dir, `${n}-${stamp}.csv`); fm.writeString(p, csv(rows)); return p;
+  });
+  await ShareSheet.present(files);
 }
 
 // ---------- 알림 버튼 처리 ----------
@@ -475,6 +527,8 @@ async function main() {
           await resched();
           await reload("settings");
         }
+      } else if (cmd === "export") {
+        await exportCSV(data);
       } else if (cmd === "notifycount") {
         const n = (await Notification.allPending()).length;
         const a = new Alert(); a.title = "예약된 알림"; a.message = `${n}개가 예약돼 있어요 (앞으로 7일, 최대 60개).`; a.addAction("확인"); await a.present();

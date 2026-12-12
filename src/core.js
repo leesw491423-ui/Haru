@@ -2,10 +2,10 @@
 function haruCore() {
   const DOW = ["일", "월", "화", "수", "목", "금", "토"];
   const CATS = {
-    work: { name: "업무·개인", c: "#2563eb", bg: "#e8efff" },
-    meet: { name: "약속", c: "#c2410c", bg: "#fdeee4" },
-    study: { name: "공부", c: "#059669", bg: "#e3f6ee" },
-    exam: { name: "시험·마감", c: "#b91c1c", bg: "#fde8e8" },
+    work: { name: "업무·개인", c: "#2563eb", bg: "#2563eb1f" },
+    meet: { name: "약속", c: "#c2410c", bg: "#c2410c1f" },
+    study: { name: "공부", c: "#059669", bg: "#0596691f" },
+    exam: { name: "시험·마감", c: "#dc2626", bg: "#dc26261f" },
   };
   const ROUTINE_COLORS = ["#059669", "#2563eb", "#7c3aed", "#c2410c", "#0891b2", "#db2777"];
 
@@ -35,7 +35,15 @@ function haruCore() {
       todos: [],
       done: {},   // { "YYYY-MM-DD": [id, "skip:id", ...] }
       study: {},  // { "YYYY-MM-DD": { routineId: 분 } }
-      settings: { wrapupOn: true, wrapupTime: "22:30", goalMin: 120, focusMin: 25, breakMin: 5, wakeTime: "07:00", sleepTime: "24:00" },
+      settings: {
+        wrapupOn: true, wrapupTime: "22:30", goalMin: 120, focusMin: 25, breakMin: 5, wakeTime: "07:00", sleepTime: "24:00",
+        workOn: false, workDays: [1, 2, 3, 4, 5], workStart: "09:00", workEnd: "18:00", commuteMin: 40,
+        reviewOn: true, reviewTime: "21:00",
+      },
+      notes: {},    // { "YYYY-MM-DD": [{ id, sid, text, at }] } 공부 메모
+      reviews: [],  // [{ id, title, base, steps:[1,3,7], done:[날짜] }] 복습
+      retros: {},   // { 주 시작일: { good, bad } } 주간 회고
+      workOff: {},  // { "YYYY-MM-DD": true } 달잠 휴무 (기기에서 읽음)
       timer: null,
       meta: { updatedAt: null, updatedBy: null, ping: null },
     };
@@ -47,10 +55,10 @@ function haruCore() {
     const out = { ...base, ...d };
     out.settings = { ...base.settings, ...(d.settings || {}) };
     out.meta = { ...base.meta, ...(d.meta || {}) };
-    for (const k of ["events", "routines", "todos"]) if (!Array.isArray(out[k])) out[k] = [];
-    for (const k of ["done", "study"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
+    for (const k of ["events", "routines", "todos", "reviews"]) if (!Array.isArray(out[k])) out[k] = [];
+    for (const k of ["done", "study", "notes", "retros", "workOff"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
     out.events = out.events.map((e) => {
-      const x = { cat: "work", allDay: false, skip: [], place: "", memo: "", dday: false, ...e };
+      const x = { cat: "work", allDay: false, skip: [], place: "", memo: "", dday: false, travelMin: 0, ...e };
       if (!Array.isArray(x.alerts)) x.alerts = e.alertMin != null && e.alertMin >= 0 ? [e.alertMin] : [];
       delete x.alertMin;
       x.repeat = { type: "none", days: [], until: "", ...(e.repeat || {}) };
@@ -115,7 +123,7 @@ function haruCore() {
         id: e.id, kind: "event", title: e.title, cat: e.cat, c: cat.c, bg: cat.bg, tag: cat.name,
         allDay: !!e.allDay, start: e.allDay ? "" : e.start, end: e.allDay ? "" : (e.end || ""),
         startMin: e.allDay ? -1 : toMin(e.start), endMin: e.allDay ? -1 : toMin(e.end || e.start) + (e.end ? 0 : 0),
-        rep: repeatLabel(e), place: e.place || "", done: done.includes(e.id), src: e,
+        rep: e.parent ? "이번만 변경" : repeatLabel(e), place: e.place || "", done: done.includes(e.id), src: e,
       });
     }
     for (const r of data.routines) {
@@ -173,13 +181,18 @@ function haruCore() {
     const st = data.settings || {};
     if (from == null) from = Math.max(6 * 60, toMin(st.wakeTime || "07:00") + 60);
     if (to == null) to = Math.min(24 * 60, toMin(st.sleepTime || "24:00") - 60);
-    const busy = itemsForDate(data, date).filter((it) => !it.allDay).map((it) => [it.startMin, Math.max(it.endMin, it.startMin + 30)]).sort((a, b) => a[0] - b[0]);
+    const busy = itemsForDate(data, date).filter((it) => !it.allDay).map((it) => [it.startMin - (it.src && it.src.travelMin || 0), Math.max(it.endMin, it.startMin + 30)]);
+    const wb = workBlock(data, date);
+    if (wb) busy.push(wb);
+    busy.sort((a, b) => a[0] - b[0]);
     const slots = [];
     let t = from;
     if (ymd(date) === ymd(new Date())) t = Math.max(t, Math.ceil((nowMin() + 10) / 10) * 10);
     for (const [s, e] of busy) {
-      if (s - t >= dur) slots.push([t, s]);
+      const end = Math.min(s, to);
+      if (end - t >= dur) slots.push([t, end]);
       t = Math.max(t, e);
+      if (t >= to) break;
     }
     if (to - t >= dur) slots.push([t, to]);
     return slots;
@@ -196,6 +209,53 @@ function haruCore() {
     return data.events.filter((e) => e.dday && e.date >= key).map((e) => ({ title: e.title, n: daysBetween(today, parseYmd(e.date)), date: e.date })).sort((a, b) => a.n - b.n);
   }
 
+
+
+  // 근무 시간 (출퇴근 포함) — 달잠 휴무인 날은 제외
+  function workBlock(data, date) {
+    const st = data.settings || {};
+    if (!st.workOn) return null;
+    if (!(st.workDays || []).includes(date.getDay())) return null;
+    if ((data.workOff || {})[ymd(date)]) return null;
+    const c = Number(st.commuteMin) || 0;
+    return [toMin(st.workStart) - c, toMin(st.workEnd) + c];
+  }
+  function weekStart(d) { return addDays(d, -((d.getDay() + 6) % 7)); }
+  function logMinutes(data, key, ids) {
+    const log = data.study[key] || {};
+    return Object.entries(log).filter(([k]) => !k.startsWith("auto:") && (!ids || !ids.length || ids.includes(k))).reduce((a, [, v]) => a + v, 0);
+  }
+  // 과목(루틴)별 이번 주 공부 시간
+  function weekMinutes(data, id, today = new Date()) {
+    const ws = weekStart(today); let t = 0;
+    for (let i = 0; i < 7; i++) t += logMinutes(data, ymd(addDays(ws, i)), [id]);
+    return t;
+  }
+  // 시험 모드: 남은 공부량 ÷ 남은 날 = 하루 필요량
+  function examPlans(data, today = new Date()) {
+    const key = ymd(today);
+    return data.events.filter((e) => e.cat === "exam" && e.examGoalMin > 0 && e.date >= key).map((e) => {
+      const from = e.examFrom || key;
+      let studied = 0;
+      for (let d = parseYmd(from); ymd(d) <= key; d = addDays(d, 1)) studied += logMinutes(data, ymd(d), e.examRoutines);
+      const todayDone = logMinutes(data, key, e.examRoutines);
+      const left = Math.max(0, e.examGoalMin - studied);
+      const days = Math.max(1, daysBetween(today, parseYmd(e.date)));
+      const perDay = Math.ceil((left + todayDone) / days);
+      return { id: e.id, title: e.title, n: daysBetween(today, parseYmd(e.date)), goal: e.examGoalMin, studied, left, perDay, todayDone };
+    }).sort((a, b) => a.n - b.n);
+  }
+  // 복습: 기준일 + 1·3·7일
+  function reviewsDue(data, key) {
+    const out = [];
+    for (const r of data.reviews || []) {
+      for (const st of r.steps || [1, 3, 7]) {
+        const due = ymd(addDays(parseYmd(r.base), st));
+        if (due <= key && !(r.done || []).includes(due)) { out.push({ ...r, due, step: st, overdue: due < key }); break; }
+      }
+    }
+    return out;
+  }
 
   function isPaused(r, key) {
     if (!r.paused) return false;
@@ -247,6 +307,10 @@ function haruCore() {
     out.study = mergeObj(base.study, local.study, remote.study, (b, l, r) => mergeObj(b || {}, l || {}, r || {}));
     out.settings = mergeObj(base.settings, local.settings, remote.settings);
     out.pomo = mergeObj(base.pomo || {}, local.pomo || {}, remote.pomo || {});
+    out.reviews = mergeList(base.reviews, local.reviews, remote.reviews);
+    out.notes = mergeObj(base.notes || {}, local.notes || {}, remote.notes || {});
+    out.retros = mergeObj(base.retros || {}, local.retros || {}, remote.retros || {});
+    out.workOff = local.workOff || remote.workOff || {};
     out.timer = same(base.timer, local.timer) ? remote.timer : local.timer;
     out.meta = remote.meta || local.meta;
     return out;
@@ -255,6 +319,6 @@ function haruCore() {
   return {
     DOW, CATS, ROUTINE_COLORS, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
     fmtDur, fmtHM, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
-    dayStudy, streak, freeSlots, conflicts, upcomingDdays, isPaused, merge3,
+    dayStudy, streak, freeSlots, conflicts, upcomingDdays, isPaused, merge3, workBlock, weekStart, logMinutes, weekMinutes, examPlans, reviewsDue,
   };
 }
