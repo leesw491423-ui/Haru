@@ -338,6 +338,17 @@ function haruCore() {
     }
     return n;
   }
+  // 주간 목표를 몇 주 연속 채웠는지 (이번 주는 채웠을 때만 셈)
+  function exWeekStreak(data, today = new Date()) {
+    const goal = (data.settings && data.settings.exWeeklyGoal) || 3;
+    let n = 0;
+    for (let w = 0; w < 104; w++) {
+      const ws = addDays(weekStart(today), -7 * w);
+      const c = exRange(data, ws, 7).count;
+      if (c >= goal) n++; else if (w === 0) continue; else break;
+    }
+    return n;
+  }
   function exRange(data, start, len) {
     let count = 0, days = 0, minutes = 0; const byName = {}, minByName = {};
     for (let i = 0; i < len; i++) {
@@ -413,7 +424,7 @@ function haruCore() {
   }
 
   return {
-    DOW, CATS, ROUTINE_COLORS, EX_TYPES, exColor, dayExercise, exStreak, exRange, HOLIDAYS, holiday, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
+    DOW, CATS, ROUTINE_COLORS, EX_TYPES, exColor, dayExercise, exStreak, exWeekStreak, exRange, HOLIDAYS, holiday, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
     fmtDur, fmtHM, alertLabel, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
     dayStudy, streak, freeSlots, conflicts, upcomingDdays, isPaused, merge3, workBlock, weekStart, logMinutes, weekMinutes, examPlans, reviewsDue,
   };

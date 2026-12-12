@@ -206,7 +206,7 @@ function buildNotifications(data, device) {
         const at = new Date(base); at.setHours(0, it.startMin - m, 0, 0);
         if (at <= now) continue;
         const ex = it.kind === "exercise";
-        out.push({ id: `${ex ? "ex" : "st"}-${it.id}-${key}`, at, title: ex ? `${it.title} 할 시간이에요 💪` : `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}`, doneId: it.id, doneKey: key, snooze: true });
+        out.push({ id: `${ex ? "ex" : "st"}-${it.id}-${key}`, at, title: ex ? `${it.title} 할 시간이에요 💪` : `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}`, doneId: it.id, doneKey: key, snooze: true, url: ex ? "exercise" : "study" });
       }
     }
     // 복습 알림
@@ -553,7 +553,8 @@ async function main() {
   let chain = Promise.resolve();
   const resched = () => (chain = chain.then(() => rescheduleNotifications(data, device)).catch(() => {}));
 
-  const open = q.open || (q.act === "done" ? "study" : "today");
+  const doneR = q.act === "done" ? data.routines.find((r) => r.id === q.id) : null;
+  const open = q.open || (doneR ? (doneR.type === "exercise" ? "exercise" : "study") : "today");
   const wv = new WebView();
   // 화면 버튼 → haru://동작 주소 → 여기서 가로채 차례대로 처리
   let resolver = null;

@@ -61,7 +61,7 @@ function toast(msg) {
 // ---------- 상태 ----------
 const TABS = ["today", "calendar", "study", "report", "settings"];
 const S = {
-  tab: TABS.includes(BOOT.open) ? BOOT.open : "today",
+  tab: TABS.includes(BOOT.open) ? BOOT.open : BOOT.open === "exercise" ? "study" : "today",
   screen: BOOT.open === "wrapup" ? "wrapup" : BOOT.open === "timer" ? "timer" : null,
   sel: ymd(new Date()),
   calMode: "month",
@@ -113,6 +113,8 @@ function daysLabel(days) {
   if (s === "0,6") return "주말";
   return days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((i) => DOW[i]).join("·");
 }
+// 시간 칸 글자: 하루 종일 일정은 "종일", 시간 안 정한 운동은 "언제든"
+function tLabel(it) { return it.allDay ? (it.kind === "exercise" ? "언제든" : "종일") : it.start; }
 // 일요일·공휴일 빨강, 토요일 파랑
 function dayColor(d) { const k = ymd(d); return d.getDay() === 0 || holiday(k) ? "#e5484d" : d.getDay() === 6 ? "#3b82f6" : ""; }
 function untilText(min) { if (min < 60) return `${min}분 후`; const h = Math.floor(min / 60), m = min % 60; return m ? `${h}시간 ${m}분 후` : `${h}시간 후`; }
@@ -131,6 +133,7 @@ function toggleStudyDone(key, id, dur) {
     const have = log[id] || 0;
     if (dur && have < dur) { log["auto:" + id] = dur - have; log[id] = dur; }
   }
+  if (!Object.keys(log).length) delete data.study[key]; // 운동 체크 등으로 빈 기록이 생기지 않게
 }
 function studyMinutes(key) {
   const log = data.study[key] || {};
@@ -343,7 +346,7 @@ function weekList() {
     const items = Core.itemsForDate(data, d);
     html += `<div class="card" style="padding:10px 14px;${key === S.sel ? "outline:2px solid var(--blue)" : ""}" data-a="pickDay" data-key="${key}">
       <div class="between"><b style="color:${dayColor(d) || (key === todayKey() ? "var(--blue)" : "inherit")}">${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}${key === todayKey() ? " · 오늘" : ""}${holiday(key) ? " · " + esc(holiday(key)) : ""}</b><span class="sub">${items.length}개</span></div>
-      ${items.slice(0, 4).map((it) => `<div class="row" style="gap:8px;margin-top:6px;font-size:14px"><span style="width:4px;height:16px;border-radius:2px;background:${it.c}"></span><span class="sub" style="width:40px">${it.allDay ? "종일" : it.start}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span></div>`).join("")}
+      ${items.slice(0, 4).map((it) => `<div class="row" style="gap:8px;margin-top:6px;font-size:14px"><span style="width:4px;height:16px;border-radius:2px;background:${it.c}"></span><span class="sub" style="width:40px">${tLabel(it)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span></div>`).join("")}
       ${items.length > 4 ? `<div class="mini" style="margin-top:4px">외 ${items.length - 4}개</div>` : ""}
     </div>`;
   }
@@ -423,7 +426,7 @@ function viewExercise() {
   const ws = Core.weekStart(d);
   const goal = data.settings.exWeeklyGoal || 3;
   const wk = Core.exRange(data, ws, 7);
-  const streak = Core.exStreak(data, d);
+  const streak = Core.exWeekStreak(data, d);
   const week = [];
   for (let i = 0; i < 7; i++) {
     const dt = addDays(ws, i), k = ymd(dt), x = Core.dayExercise(data, dt);
@@ -446,7 +449,7 @@ function viewExercise() {
   ${routineSeg()}
   <div class="between"><h1>운동</h1><button class="btn" style="background:#8b5cf6;color:#fff" data-a="newExRoutine">＋ 운동 루틴</button></div>
   <div class="card">
-    <div class="between"><b>이번 주 ${wk.count}회 / 목표 ${goal}회 · ${fmtHM(wk.minutes)}</b><span class="sub">${streak ? `${streak}일 연속` : "오늘 시작해요!"}</span></div>
+    <div class="between"><b>이번 주 ${wk.count}회 / 목표 ${goal}회 · ${fmtHM(wk.minutes)}</b><span class="sub">${streak ? `목표 ${streak}주 연속 달성` : wk.count >= goal ? "이번 주 목표 달성! 🎉" : `${goal - wk.count}회 남음`}</span></div>
     <div class="prog" style="height:8px"><div style="width:${Math.min(100, Math.round((wk.count / goal) * 100))}%;background:#8b5cf6"></div></div>
     <div class="week" style="margin-top:12px">${week.join("")}</div>
   </div>
@@ -660,7 +663,7 @@ function viewPlan() {
       ${items.map((it) => {
         const mv = S.move && S.move.id === it.id && S.move.from === key;
         return `<div class="row" style="gap:8px;margin-top:6px;font-size:14px;${mv ? "background:var(--btn);border-radius:10px;padding:4px" : ""}" data-a="pickMove" data-id="${it.id}" data-kind="${it.kind}" data-key="${key}">
-        <span style="width:4px;height:18px;border-radius:2px;background:${it.c};flex:none"></span><span class="sub" style="width:40px;flex:none">${it.allDay ? "종일" : it.start}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span><span class="mini">옮기기</span></div>`;
+        <span style="width:4px;height:18px;border-radius:2px;background:${it.c};flex:none"></span><span class="sub" style="width:40px;flex:none">${tLabel(it)}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span><span class="mini">옮기기</span></div>`;
       }).join("") || `<div class="mini" style="margin-top:6px">비어 있어요</div>`}
     </div>`;
   }
@@ -743,7 +746,7 @@ function viewWrapup() {
     <button class="btn" data-a="openPlan" data-w="1">다음 주 계획 보기 →</button>
   </div>` : ""}
   <h2 style="color:#fff">내일 미리보기</h2>
-  <div class="list" style="color:var(--text)">${tmr.length ? tmr.map((it) => `<div class="item"><div class="t">${it.allDay ? "종일" : it.start}</div><div class="bar" style="background:${it.c}"></div><div class="title">${esc(it.title)}</div>${it.kind === "event" && it.src.alerts.length ? `<span class="mini">알림 ${it.src.alerts.length}개</span>` : ""}</div>`).join("") : `<div class="empty">내일은 일정이 없어요.</div>`}</div>
+  <div class="list" style="color:var(--text)">${tmr.length ? tmr.map((it) => `<div class="item"><div class="t">${tLabel(it)}</div><div class="bar" style="background:${it.c}"></div><div class="title">${esc(it.title)}</div>${it.kind === "event" && it.src.alerts.length ? `<span class="mini">알림 ${it.src.alerts.length}개</span>` : ""}</div>`).join("") : `<div class="empty">내일은 일정이 없어요.</div>`}</div>
   <button class="btn full primary" style="padding:15px;font-size:16px" data-a="closeScreen">확인했어요 · 잘 자요</button>
 </div></div>`;
 }
