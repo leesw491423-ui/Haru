@@ -2,7 +2,7 @@
 const $app = document.getElementById("app");
 let data = BOOT.data;
 let device = BOOT.device;
-const { DOW, CATS, ROUTINE_COLORS, ymd, parseYmd, addDays, toMin, fromMin, nowMin, fmtDur, fmtHM, dateLabel, newId } = Core;
+const { DOW, CATS, ROUTINE_COLORS, holiday, ymd, parseYmd, addDays, toMin, fromMin, nowMin, fmtDur, fmtHM, dateLabel, newId } = Core;
 
 window.HARU = {
   data, device, onSaved: null,
@@ -95,6 +95,8 @@ function daysLabel(days) {
   if (s === "0,6") return "주말";
   return days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((i) => DOW[i]).join("·");
 }
+// 일요일·공휴일 빨강, 토요일 파랑
+function dayColor(d) { const k = ymd(d); return d.getDay() === 0 || holiday(k) ? "#e5484d" : d.getDay() === 6 ? "#3b82f6" : ""; }
 function untilText(min) { if (min < 60) return `${min}분 후`; const h = Math.floor(min / 60), m = min % 60; return m ? `${h}시간 ${m}분 후` : `${h}시간 후`; }
 
 // 공부 완료 토글 (기록이 없으면 계획한 시간만큼 기록)
@@ -155,7 +157,7 @@ function viewToday() {
 
   return `<div class="col">
   <div class="between" style="align-items:flex-end">
-    <div><div class="sub" style="font-size:14px">${d.getMonth() + 1}월 ${d.getDate()}일 ${DOW[d.getDay()]}요일</div><h1>오늘</h1></div>
+    <div><div class="sub" style="font-size:14px;${dayColor(d) ? `color:${dayColor(d)}` : ""}">${d.getMonth() + 1}월 ${d.getDate()}일 ${DOW[d.getDay()]}요일${holiday(key) ? ` · ${esc(holiday(key))}` : ""}</div><h1>오늘</h1></div>
     ${streak ? `<span class="pill">${I.flame} 공부 ${streak}일 연속</span>` : ""}
   </div>
   <div class="grid2">
@@ -243,7 +245,8 @@ function viewCalendar() {
     <button class="chip" data-a="calToday">오늘로</button>
   </div>
   ${S.calMode === "month" ? monthGrid() : weekList()}
-  <div class="between"><h2>${dateLabel(sel)}</h2><button class="link" data-a="newEvent" data-date="${S.sel}">＋ 일정</button></div>
+  ${nextHolidayLine()}
+  <div class="between"><h2 style="color:${dayColor(sel) || "inherit"}">${dateLabel(sel)}${holiday(S.sel) ? ` · ${esc(holiday(S.sel))}` : ""}</h2><button class="link" data-a="newEvent" data-date="${S.sel}">＋ 일정</button></div>
   <div class="list">${items.length || todosSel.length ? items.map((it) => itemRow(it, { isToday: S.sel === todayKey(), key: S.sel })).join("") + todosSel.map(todoRow).join("") : `<div class="empty">이 날은 일정이 없어요.</div>`}</div>
   <div class="between"><h2>할 일</h2><span class="sub">시간 없는 일 · 마감일</span></div>
   <div class="card col" style="gap:8px">
@@ -254,6 +257,13 @@ function viewCalendar() {
 </div>`;
 }
 
+function nextHolidayLine() {
+  const k = todayKey();
+  const next = Object.keys(Core.HOLIDAYS).filter((x) => x > k).sort()[0];
+  if (!next) return "";
+  const n = Core.daysBetween(today(), parseYmd(next));
+  return `<div class="mini" style="text-align:center">다음 공휴일 · <b style="color:#e5484d">${esc(Core.HOLIDAYS[next])}</b> ${dateLabel(parseYmd(next))} · ${n}일 뒤</div>`;
+}
 function dotsFor(d) {
   const cs = [];
   for (const it of Core.itemsForDate(data, d)) { const c = it.kind === "study" ? "#059669" : it.c; if (!cs.includes(c)) cs.push(c); }
@@ -271,10 +281,11 @@ function monthGrid() {
     const dt = new Date(m.getFullYear(), m.getMonth(), d);
     const key = ymd(dt);
     const dow = dt.getDay();
-    const color = dow === 0 ? "#dc2626" : dow === 6 ? "#2563eb" : "inherit";
-    cells.push(`<button class="${key === S.sel ? "sel" : key === todayKey() ? "today" : ""}" data-a="pickDay" data-key="${key}"><span class="n" style="${key === S.sel || key === todayKey() ? "" : `color:${color}`}">${d}</span><span class="dots">${dotsFor(dt).map((c) => `<i style="background:${c}"></i>`).join("")}</span></button>`);
+    const color = dayColor(dt) || "inherit";
+    const hol = holiday(key);
+    cells.push(`<button class="${key === S.sel ? "sel" : key === todayKey() ? "today" : ""}" data-a="pickDay" data-key="${key}" aria-label="${d}일${hol ? " " + hol : ""}"><span class="n" style="${key === S.sel || key === todayKey() ? "" : `color:${color}`}">${d}</span>${hol ? `<span class="hol">${esc(hol.replace(" 연휴", "").replace("대체공휴일", "대체"))}</span>` : ""}<span class="dots">${dotsFor(dt).map((c) => `<i style="background:${c}"></i>`).join("")}</span></button>`);
   }
-  return `<div class="card" style="padding:10px 8px"><div class="cal">${DOW.map((x, i) => `<div class="h" style="${i === 0 ? "color:#dc2626" : i === 6 ? "color:#2563eb" : ""}">${x}</div>`).join("")}${cells.join("")}</div></div>`;
+  return `<div class="card" style="padding:10px 8px"><div class="cal">${DOW.map((x, i) => `<div class="h" style="${i === 0 ? "color:#e5484d" : i === 6 ? "color:#3b82f6" : ""}">${x}</div>`).join("")}${cells.join("")}</div></div>`;
 }
 
 function weekList() {
@@ -285,7 +296,7 @@ function weekList() {
     const d = addDays(mon, i), key = ymd(d);
     const items = Core.itemsForDate(data, d);
     html += `<div class="card" style="padding:10px 14px;${key === S.sel ? "outline:2px solid var(--blue)" : ""}" data-a="pickDay" data-key="${key}">
-      <div class="between"><b style="${key === todayKey() ? "color:var(--blue)" : ""}">${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}${key === todayKey() ? " · 오늘" : ""}</b><span class="sub">${items.length}개</span></div>
+      <div class="between"><b style="color:${dayColor(d) || (key === todayKey() ? "var(--blue)" : "inherit")}">${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}${key === todayKey() ? " · 오늘" : ""}${holiday(key) ? " · " + esc(holiday(key)) : ""}</b><span class="sub">${items.length}개</span></div>
       ${items.slice(0, 4).map((it) => `<div class="row" style="gap:8px;margin-top:6px;font-size:14px"><span style="width:4px;height:16px;border-radius:2px;background:${it.c}"></span><span class="sub" style="width:40px">${it.allDay ? "종일" : it.start}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span></div>`).join("")}
       ${items.length > 4 ? `<div class="mini" style="margin-top:4px">외 ${items.length - 4}개</div>` : ""}
     </div>`;
@@ -306,7 +317,7 @@ function viewStudy() {
     if (s.total === 0) mark = "–";
     else if (s.doneCount >= need && need > 0) { mark = "✓"; bg = "var(--green)"; fg = "#fff"; }
     else if (s.doneCount > 0) { mark = "½"; bg = "#a7e3cb"; fg = "#065f46"; }
-    week.push(`<div><div class="b" style="background:${bg};color:${fg};${k === key ? "outline:2px solid var(--green)" : ""}">${mark}</div><div class="mini">${DOW[dt.getDay()]}</div></div>`);
+    week.push(`<div><div class="b" style="background:${bg};color:${fg};${k === key ? "outline:2px solid var(--green)" : ""}">${mark}</div><div class="mini" style="${dayColor(dt) ? `color:${dayColor(dt)}` : ""}">${DOW[dt.getDay()]}</div></div>`);
   }
   const st = Core.dayStudy(data, d);
   const n = nowMin();
@@ -499,7 +510,7 @@ function viewPlan() {
     const items = Core.itemsForDate(data, d);
     const mins = items.filter((it) => it.kind === "study" || it.cat === "study").reduce((a, it) => a + (it.dur || (it.endMin - it.startMin) || 0), 0);
     html += `<div class="card" style="padding:10px 14px">
-      <div class="between"><b style="${key === todayKey() ? "color:var(--blue)" : d.getDay() === 0 ? "color:#dc2626" : ""}">${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}</b><span class="sub">${items.length}개${mins ? ` · 공부 ${fmtHM(mins)}` : ""}${Core.workBlock(data, d) ? " · 근무" : ""}</span></div>
+      <div class="between"><b style="color:${dayColor(d) || (key === todayKey() ? "var(--blue)" : "inherit")}">${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}${holiday(key) ? " · " + esc(holiday(key)) : ""}</b><span class="sub">${items.length}개${mins ? ` · 공부 ${fmtHM(mins)}` : ""}${Core.workBlock(data, d) ? " · 근무" : ""}</span></div>
       ${items.map((it) => {
         const mv = S.move && S.move.id === it.id && S.move.from === key;
         return `<div class="row" style="gap:8px;margin-top:6px;font-size:14px;${mv ? "background:var(--btn);border-radius:10px;padding:4px" : ""}" data-a="pickMove" data-id="${it.id}" data-kind="${it.kind}" data-key="${key}">
