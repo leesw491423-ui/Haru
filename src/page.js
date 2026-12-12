@@ -467,7 +467,7 @@ function alertPicker(ev) {
     <select class="input" id="alertUnit" style="width:auto;padding:9px 10px">${units.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select>
     <button class="btn" data-a="addAlert" style="padding:10px 12px">알림 추가</button>
   </div>
-  ${ev.allDay ? `<label class="field" style="padding:0;border:none"><span>알림 받을 시각</span><input type="time" value="${ev.alertTime || "09:00"}" data-in="ev.alertTime"></label><div class="mini">하루 종일 일정은 이 시각에 알려줘요 (예: 1일 전 → 전날 ${ev.alertTime || "09:00"})</div>` : ""}`;
+  ${ev.allDay ? `<label class="field" style="padding:0;border:none"><span>알림 받을 시각</span><input type="time" value="${ev.alertTime || "09:00"}" data-in="ev.alertTime"></label><div class="mini">하루 종일 일정은 이 시각에 알려줘요 (예: 1일 전 → 전날 <span id="alertHint">${ev.alertTime || "09:00"}</span>)</div>` : ""}`;
 }
 
 function conflictHtml() {
@@ -1157,7 +1157,8 @@ function onInput(el, final) {
     if (f === "until") ev.repeat.until = v; else if (f === "travelMin" || f === "examGoalMin") ev[f] = +v; else ev[f] = v;
     if (final && f === "endDate" && v && v < ev.date) { ev.endDate = ""; toast("끝나는 날은 시작 날짜보다 뒤여야 해요"); render(); return; }
     if (final && f === "date" && ev.endDate && ev.endDate < v) { ev.endDate = ""; render(); return; }
-    if (final && f === "alertTime") { render(); return; }
+    // 시간·날짜 휠을 돌리는 중에도 change가 계속 와서, 화면 전체를 다시 그리면 휠이 닫혀버림 → 필요한 부분만 바꿈
+    if (final && f === "alertTime") { const h = document.getElementById("alertHint"); if (h) h.textContent = v || "09:00"; return; }
     if (final && ["allDay", "date", "start", "end"].includes(f)) {
       if (f === "start") {
         // 시작을 옮기면 길이는 그대로 두고 종료도 같이 옮김
@@ -1166,7 +1167,7 @@ function onInput(el, final) {
         if (ev.end) ev.end = fromMin(Math.min(toMin(v) + (len > 0 ? len : 60), 23 * 60 + 59));
         S.edit.prevStart = v;
       }
-      if (f === "allDay") { ev.alerts = v ? (ev.alerts.filter((m) => m % 1440 === 0).length ? ev.alerts.filter((m) => m % 1440 === 0) : [0]) : [10]; render(); } else { const c = document.getElementById("conflict"); if (c) c.innerHTML = conflictHtml(); if (f === "start") render(); }
+      if (f === "allDay") { ev.alerts = v ? (ev.alerts.filter((m) => m % 1440 === 0).length ? ev.alerts.filter((m) => m % 1440 === 0) : [0]) : [10]; render(); } else { const c = document.getElementById("conflict"); if (c) c.innerHTML = conflictHtml(); if (f === "start" && ev.end) { const e = document.querySelector('[data-in="ev.end"]'); if (e && e !== el) e.value = ev.end; } }
     }
   } else if (k.startsWith("device.") && final) {
     device[k.slice(7)] = el.type === "checkbox" ? v : String(v).trim() || device.name;
