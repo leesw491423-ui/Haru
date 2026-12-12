@@ -212,6 +212,20 @@ function reviewBlock(key) {
   </div>`).join("")}</div>`;
 }
 
+
+// 비워둘 수 있는 날짜 칸: 비어 있으면 "추가" 버튼, 있으면 날짜 + ✕ 지우기
+function optDate(label, value, field, def, wrapStyle = "") {
+  return `<div class="field" style="${wrapStyle}"><span>${label}</span>${value
+    ? `<span class="row" style="gap:6px"><input type="date" value="${value}" data-in="${field}" style="max-width:none"><button class="icon" style="width:34px;height:34px;font-size:15px" data-a="optClear" data-f="${field}" aria-label="${label} 지우기">✕</button></span>`
+    : `<button class="link" data-a="optSet" data-f="${field}" data-v="${def}">＋ 날짜 정하기</button>`}</div>`;
+}
+function setField(f, v) {
+  if (f === "ev.endDate") S.edit.ev.endDate = v;
+  else if (f === "ev.until") S.edit.ev.repeat.until = v;
+  else if (f === "r.pausedUntil") S.routine.pausedUntil = v;
+  else if (f === "todoDue") S.todoDue = v;
+}
+
 function todoRow(t) {
   const over = t.due && t.due < todayKey() && !t.done;
   return `<div class="item ${t.done ? "done" : ""}">
@@ -251,7 +265,7 @@ function viewCalendar() {
   <div class="between"><h2>할 일</h2><span class="sub">시간 없는 일 · 마감일</span></div>
   <div class="card col" style="gap:8px">
     <input class="input" id="todoText" placeholder="예: 건강검진 예약하기" value="${esc(S.todoText)}" data-in="todoText">
-    <div class="row"><input class="input" type="date" id="todoDue" value="${esc(S.todoDue)}" data-in="todoDue" style="flex:1"><button class="btn primary" data-a="addTodo">추가</button></div>
+    <div class="row"><div style="flex:1">${optDate("마감일", S.todoDue, "todoDue", todayKey(), "border:none;padding:0;min-height:40px")}</div><button class="btn primary" data-a="addTodo">추가</button></div>
   </div>
   ${open.length || doneT.length ? `<div class="list">${open.map(todoRow).join("")}${doneT.map(todoRow).join("")}</div>` : ""}
 </div>`;
@@ -387,7 +401,7 @@ function viewRoutine() {
   <div class="card"><div class="sub" style="margin-bottom:10px">색</div><div class="chips">${ROUTINE_COLORS.map((c) => `<button data-a="rColor" data-c="${c}" aria-label="색" style="width:40px;height:40px;border-radius:50%;border:${r.color === c ? "3px solid var(--text)" : "none"};background:${c}"></button>`).join("")}</div></div>
   <div class="list">
     <div class="field"><span>잠깐 멈추기<div class="mini">시험 기간·휴가 때 지우지 않고 멈춰요</div></span><label class="switch"><input type="checkbox" ${r.paused ? "checked" : ""} data-in="r.paused"><span></span></label></div>
-    ${r.paused ? `<label class="field"><span>이 날까지 (비우면 계속)</span><input type="date" value="${r.pausedUntil || ""}" data-in="r.pausedUntil"></label>` : ""}
+    ${r.paused ? optDate("이 날까지 (없으면 계속)", r.pausedUntil || "", "r.pausedUntil", ymd(addDays(today(), 7))) : ""}
   </div>
   <div class="err" id="err"></div>
   ${r.id ? `<button class="btn full danger ${S.confirmDel ? "confirm" : ""}" data-a="delRoutine">${S.confirmDel ? "한 번 더 누르면 삭제돼요" : "루틴 삭제"}</button>` : ""}
@@ -409,7 +423,7 @@ function viewEditor() {
     <label class="field"><span>제목</span><input type="text" id="evTitle" value="${esc(ev.title)}" placeholder="예: 병원 예약" data-in="ev.title"></label>
     <div class="field"><span>하루 종일</span><label class="switch"><input type="checkbox" ${ev.allDay ? "checked" : ""} data-in="ev.allDay"><span></span></label></div>
     <label class="field"><span>${isRepeat ? "시작일" : "날짜"}</span><input type="date" value="${ev.date}" data-in="ev.date"></label>
-    ${ev.allDay && !isRepeat ? `<label class="field"><span>끝나는 날 (여러 날)</span><input type="date" value="${ev.endDate || ""}" data-in="ev.endDate"></label>` : ""}
+    ${ev.allDay && !isRepeat ? optDate("끝나는 날 (여러 날)", ev.endDate || "", "ev.endDate", ymd(addDays(parseYmd(ev.date), 1))) : ""}
     ${ev.allDay ? "" : `<label class="field"><span>시작</span><input type="time" value="${ev.start}" data-in="ev.start"></label><label class="field"><span>종료 (선택)</span><input type="time" value="${ev.end || ""}" data-in="ev.end"></label>`}
     <label class="field"><span>장소</span><input type="text" value="${esc(ev.place)}" placeholder="선택" data-in="ev.place"></label>
     ${ev.allDay ? "" : `<label class="field"><span>이동 시간 (출발 알림)</span><select data-in="ev.travelMin">${[0, 10, 15, 20, 30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === (ev.travelMin || 0) ? "selected" : ""}>${m ? fmtDur(m) + " 전 출발" : "없음"}</option>`).join("")}</select></label>`}
@@ -425,7 +439,7 @@ function viewEditor() {
     <div class="sub">반복</div>
     <div class="chips">${[["none", "안 함"], ["daily", "매일"], ["weekly", "요일"], ["biweekly", "격주"], ["monthly", "매월"]].map(([v, t]) => `<button class="chip ${r.type === v ? "on" : ""}" data-a="evRepeat" data-v="${v}">${t}</button>`).join("")}</div>
     ${r.type === "weekly" || r.type === "biweekly" ? `<div class="chips">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<button class="chip blue ${r.days.includes(i) ? "on" : ""}" data-a="evDay" data-d="${i}" style="flex:1;min-width:40px">${DOW[i]}</button>`).join("")}</div>` : ""}
-    ${isRepeat ? `<label class="field" style="padding:0;border:none"><span>반복 끝나는 날</span><input type="date" value="${r.until || ""}" data-in="ev.until"></label>` : ""}
+    ${isRepeat ? optDate("반복 끝나는 날", r.until || "", "ev.until", ymd(addDays(parseYmd(ev.date), 30)), "padding:0;border:none") : ""}
     <div class="sub">알림 (여러 개 고를 수 있어요)</div>
     <div class="chips">${ALERT_CHOICES.map(([m, t]) => `<button class="chip blue ${ev.alerts.includes(m) ? "on" : ""}" data-a="evAlert" data-m="${m}">${t}</button>`).join("")}</div>
     <div class="field" style="padding:4px 0 0;border:none"><span>홈에 D-day로 표시</span><label class="switch"><input type="checkbox" ${ev.dday ? "checked" : ""} data-in="ev.dday"><span></span></label></div>
@@ -955,6 +969,8 @@ const A = {
     data.routines = data.routines.filter((x) => x.id !== S.routine.id);
     S.screen = null; S.routine = null; S.confirmDel = false; save("루틴을 삭제했어요"); render();
   },
+  optSet(el) { setField(el.dataset.f, el.dataset.v); render(); },
+  optClear(el) { setField(el.dataset.f, ""); render(); },
   reviewDone(el) {
     const r = data.reviews.find((x) => x.id === el.dataset.id); if (!r) return;
     r.done = r.done || []; if (!r.done.includes(el.dataset.due)) r.done.push(el.dataset.due);
@@ -1112,6 +1128,8 @@ function onInput(el, final) {
   } else if (k.startsWith("ev.")) {
     const f = k.slice(3), ev = S.edit.ev;
     if (f === "until") ev.repeat.until = v; else if (f === "travelMin" || f === "examGoalMin") ev[f] = +v; else ev[f] = v;
+    if (final && f === "endDate" && v && v < ev.date) { ev.endDate = ""; toast("끝나는 날은 시작 날짜보다 뒤여야 해요"); render(); return; }
+    if (final && f === "date" && ev.endDate && ev.endDate < v) { ev.endDate = ""; render(); return; }
     if (final && ["allDay", "date", "start", "end"].includes(f)) {
       if (f === "start") {
         // 시작을 옮기면 길이는 그대로 두고 종료도 같이 옮김
