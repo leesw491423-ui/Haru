@@ -8,6 +8,13 @@ function haruCore() {
     exam: { name: "시험·마감", c: "#dc2626", bg: "#dc26261f" },
   };
   const ROUTINE_COLORS = ["#059669", "#2563eb", "#7c3aed", "#c2410c", "#0891b2", "#db2777"];
+  // 운동 종류 (이름 → 색)
+  const EX_TYPES = [
+    { name: "러닝", c: "#0ea5e9" },
+    { name: "탁구", c: "#f59e0b" },
+    { name: "맨몸운동", c: "#8b5cf6" },
+  ];
+  const exColor = (name) => (EX_TYPES.find((t) => t.name === name) || { c: "#ec4899" }).c;
 
   // 대한민국 공휴일 (대체공휴일·선거일 포함). 출처: 우주항공청 월력요항, 인사혁신처
   const HOLIDAYS = {
@@ -66,7 +73,10 @@ function haruCore() {
         wrapupOn: true, wrapupTime: "22:30", goalMin: 120, focusMin: 25, breakMin: 5, wakeTime: "07:00", sleepTime: "24:00",
         workOn: false, workDays: [1, 2, 3, 4, 5], workStart: "09:00", workEnd: "18:00", commuteMin: 40,
         reviewOn: true, reviewTime: "21:00",
+        exWeeklyGoal: 3,
       },
+      exLog: {},    // { "YYYY-MM-DD": [{ id, name, min, memo }] } 루틴 없이 바로 기록한 운동
+      exMin: {},    // { "YYYY-MM-DD": { 루틴id: 분 } } 운동 루틴을 실제로 한 시간
       notes: {},    // { "YYYY-MM-DD": [{ id, sid, text, at }] } 공부 메모
       reviews: [],  // [{ id, title, base, steps:[1,3,7], done:[날짜] }] 복습
       retros: {},   // { 주 시작일: { good, bad } } 주간 회고
@@ -83,7 +93,7 @@ function haruCore() {
     out.settings = { ...base.settings, ...(d.settings || {}) };
     out.meta = { ...base.meta, ...(d.meta || {}) };
     for (const k of ["events", "routines", "todos", "reviews"]) if (!Array.isArray(out[k])) out[k] = [];
-    for (const k of ["done", "study", "notes", "retros", "workOff"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
+    for (const k of ["done", "study", "notes", "retros", "workOff", "exLog", "exMin"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
     out.events = out.events.map((e) => {
       const x = { cat: "work", allDay: false, skip: [], place: "", memo: "", dday: false, travelMin: 0, alertTime: "09:00", ...e };
       if (!Array.isArray(x.alerts)) x.alerts = e.alertMin != null && e.alertMin >= 0 ? [e.alertMin] : [];
@@ -91,7 +101,7 @@ function haruCore() {
       x.repeat = { type: "none", days: [], until: "", ...(e.repeat || {}) };
       return x;
     });
-    out.routines = out.routines.map((r, i) => ({ dur: 30, alertMin: 5, color: ROUTINE_COLORS[i % ROUTINE_COLORS.length], days: [0, 1, 2, 3, 4, 5, 6], ...r }));
+    out.routines = out.routines.map((r, i) => ({ type: "study", dur: 30, alertMin: 5, color: ROUTINE_COLORS[i % ROUTINE_COLORS.length], days: [0, 1, 2, 3, 4, 5, 6], ...r }));
     out.schema = 2;
     return out;
   }
@@ -161,6 +171,16 @@ function haruCore() {
       if (!(r.days || []).includes(date.getDay())) continue;
       if (r.since && key < r.since) continue; // 만들기 전 날짜는 제외
       if (isPaused(r, key)) continue;
+      if (r.type === "exercise") {
+        // 운동: 시간을 안 정했으면 '언제든'으로 (하루 종일처럼 표시)
+        const timed = !!r.start, sm = timed ? toMin(r.start) : -1;
+        list.push({
+          id: r.id, kind: "exercise", title: r.subject, c: r.color || exColor(r.subject), bg: (r.color || exColor(r.subject)) + "1f", tag: "운동",
+          allDay: !timed, start: timed ? r.start : "", end: timed ? fromMin(sm + r.dur) : "", startMin: sm, endMin: timed ? sm + r.dur : -1,
+          dur: r.dur, done: done.includes(r.id), skipped: done.includes("skip:" + r.id), src: r,
+        });
+        continue;
+      }
       const sm = toMin(r.start);
       const studied = ((data.study[key] || {})[r.id]) || 0;
       list.push({
@@ -293,6 +313,44 @@ function haruCore() {
     return out;
   }
 
+
+  // ----- 운동 -----
+  // 그날 운동: 루틴 체크 + 바로 기록한 것
+  function dayExercise(data, date) {
+    const key = ymd(date);
+    const items = itemsForDate(data, date).filter((it) => it.kind === "exercise");
+    const logs = (data.exLog || {})[key] || [];
+    const doneItems = items.filter((it) => it.done);
+    const mins = (data.exMin || {})[key] || {};
+    doneItems.forEach((it) => { it.exMin = mins[it.id] != null ? mins[it.id] : it.dur; });
+    const names = doneItems.map((it) => it.title).concat(logs.map((l) => l.name));
+    const minutes = doneItems.reduce((a, it) => a + (it.exMin || 0), 0) + logs.reduce((a, l) => a + (l.min || 0), 0);
+    const perName = {};
+    doneItems.forEach((it) => { perName[it.title] = (perName[it.title] || 0) + (it.exMin || 0); });
+    logs.forEach((l) => { perName[l.name] = (perName[l.name] || 0) + (l.min || 0); });
+    return { items, logs, count: doneItems.length + logs.length, names, minutes, perName, left: items.filter((it) => !it.done && !it.skipped) };
+  }
+  function exStreak(data, today = new Date()) {
+    let n = 0;
+    for (let i = 0; i < 400; i++) {
+      const c = dayExercise(data, addDays(today, -i)).count;
+      if (c > 0) n++; else if (i === 0) continue; else break;
+    }
+    return n;
+  }
+  function exRange(data, start, len) {
+    let count = 0, days = 0, minutes = 0; const byName = {}, minByName = {};
+    for (let i = 0; i < len; i++) {
+      const d = addDays(start, i);
+      if (ymd(d) > ymd(new Date())) break;
+      const x = dayExercise(data, d);
+      count += x.count; minutes += x.minutes; if (x.count) days++;
+      for (const nm of x.names) byName[nm] = (byName[nm] || 0) + 1;
+      for (const [nm, m] of Object.entries(x.perName)) minByName[nm] = (minByName[nm] || 0) + m;
+    }
+    return { count, days, minutes, byName, minByName };
+  }
+
   function isPaused(r, key) {
     if (!r.paused) return false;
     if (r.pausedUntil) return key <= r.pausedUntil; // 이 날까지 멈춤
@@ -345,6 +403,8 @@ function haruCore() {
     out.pomo = mergeObj(base.pomo || {}, local.pomo || {}, remote.pomo || {});
     out.reviews = mergeList(base.reviews, local.reviews, remote.reviews);
     out.notes = mergeObj(base.notes || {}, local.notes || {}, remote.notes || {});
+    out.exMin = mergeObj(base.exMin || {}, local.exMin || {}, remote.exMin || {}, (b, l, r) => mergeObj(b || {}, l || {}, r || {}));
+    out.exLog = mergeObj(base.exLog || {}, local.exLog || {}, remote.exLog || {}, (b, l, r) => mergeList(b || [], l || [], r || []));
     out.retros = mergeObj(base.retros || {}, local.retros || {}, remote.retros || {});
     out.workOff = local.workOff || remote.workOff || {};
     out.timer = same(base.timer, local.timer) ? remote.timer : local.timer;
@@ -353,7 +413,7 @@ function haruCore() {
   }
 
   return {
-    DOW, CATS, ROUTINE_COLORS, HOLIDAYS, holiday, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
+    DOW, CATS, ROUTINE_COLORS, EX_TYPES, exColor, dayExercise, exStreak, exRange, HOLIDAYS, holiday, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
     fmtDur, fmtHM, alertLabel, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
     dayStudy, streak, freeSlots, conflicts, upcomingDdays, isPaused, merge3, workBlock, weekStart, logMinutes, weekMinutes, examPlans, reviewsDue,
   };

@@ -69,7 +69,7 @@ const S = {
   reportMode: "week",
   edit: null, routine: null, search: "", timerMode: "focus", timerPick: null,
   confirmDel: false, todoText: "", todoDue: "",
-  memo: null, planWeek: 1, move: null,
+  memo: null, planWeek: 1, move: null, exPick: "러닝", exMinPick: 30, rseg: BOOT.open === "exercise" ? "exercise" : "study",
 };
 
 // ---------- 도우미 ----------
@@ -92,7 +92,7 @@ const I = {
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
   },
 };
-const NAV_LABEL = { today: "오늘", calendar: "일정", study: "공부", report: "리포트", settings: "설정" };
+const NAV_LABEL = { today: "오늘", calendar: "일정", study: "루틴", report: "리포트", settings: "설정" };
 
 function dayLog(key) { return data.study[key] || (data.study[key] = {}); }
 function doneList(key) { return data.done[key] || (data.done[key] = []); }
@@ -141,12 +141,12 @@ function studyMinutes(key) {
 function itemRow(it, opt = {}) {
   const n = nowMin();
   const past = opt.isToday && !it.allDay && Math.max(it.endMin, it.startMin + 1) <= n;
-  const right = it.kind === "study" || it.cat === "study"
+  const right = it.kind === "study" || it.kind === "exercise" || it.cat === "study"
     ? `<button class="check ${it.done ? "on" : ""}" data-a="toggleDone" data-id="${it.id}" data-key="${opt.key}" data-dur="${it.dur || 0}" aria-label="완료">${it.done ? I.check : ""}</button>`
     : `<span class="tag" style="color:${it.c};background:${it.bg}">${esc(it.tag)}</span>`;
-  const meta = [it.rep, it.place, it.kind === "study" ? fmtDur(it.dur) : ""].filter(Boolean).join(" · ");
+  const meta = [it.rep, it.place, it.kind === "study" || (it.kind === "exercise" && !it.allDay) ? fmtDur(it.dur) : ""].filter(Boolean).join(" · ");
   return `<div class="item ${past ? "past" : ""} ${it.done ? "done" : ""}" data-a="openItem" data-id="${it.id}" data-kind="${it.kind}" data-key="${opt.key}">
-    <div class="t">${it.allDay ? "종일" : esc(it.start)}</div>
+    <div class="t">${it.allDay ? (it.kind === "exercise" ? "언제든" : "종일") : esc(it.start)}</div>
     <div class="bar" style="background:${it.c}"></div>
     <div class="title">${esc(it.title)}${meta ? `<div class="mini">${esc(meta)}</div>` : ""}</div>
     ${right}
@@ -194,6 +194,7 @@ function viewToday() {
     <div style="flex:1;min-width:0"><div style="font-size:15px;font-weight:700">오늘 공부 ${fmtHM(mins)} / ${fmtHM(goal)}</div><div class="sub" style="margin-top:3px">완료 ${st.doneCount} · 남음 ${st.total - st.doneCount - st.skipCount} · 일정 ${items.filter((i) => i.kind === "event").length}개</div></div>
     ${dd ? `<div style="background:#dc26261f;color:#dc2626;border-radius:10px;padding:6px 9px;font-size:12px;font-weight:800;text-align:center;max-width:84px">${esc(dd.title)}<br>${dd.n === 0 ? "D-day" : "D-" + dd.n}</div>` : ""}
   </div>
+  ${exTodayCard(d)}
   ${examCards(d)}
   ${reviewBlock(key)}
   ${wrapSoon ? `<button class="btn full" style="background:#1e1b4b;color:#fff" data-a="screen" data-s="wrapup">${d.getDay() === 0 ? "하루 마무리 · 주간 회고 →" : "하루 마무리하기 →"}</button>` : ""}
@@ -203,6 +204,19 @@ function viewToday() {
 </div>`;
 }
 
+
+// 오늘 운동 카드
+function exTodayCard(d) {
+  const x = Core.dayExercise(data, d);
+  if (!x.items.length && !x.count && !data.routines.some((r) => r.type === "exercise")) return "";
+  const wk = Core.exRange(data, Core.weekStart(d), 7), goal = data.settings.exWeeklyGoal || 3;
+  const status = x.count ? `✓ ${x.names.join(", ")} · ${fmtDur(x.minutes)}` : x.left.length ? x.left.map((it) => `${it.title}${it.allDay ? "" : " " + it.start}`).join(", ") + " 예정" : "오늘은 쉬는 날";
+  return `<div class="card row" data-a="openEx">
+    <div style="width:44px;height:44px;border-radius:14px;flex:none;display:flex;align-items:center;justify-content:center;font-size:22px;background:${x.count ? "#8b5cf6" : "#8b5cf61f"}">${x.count ? "💪" : "🏃"}</div>
+    <div style="flex:1;min-width:0"><div style="font-size:15px;font-weight:700">오늘 운동 ${x.count ? "완료" : x.left.length ? "아직" : ""}</div><div class="sub" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(status)}</div></div>
+    <div class="mini" style="text-align:right;flex:none">이번 주<br><b style="color:#8b5cf6;font-size:14px">${wk.count}/${goal}회</b></div>
+  </div>`;
+}
 
 // 시험 모드 카드
 function examCards(d) {
@@ -379,10 +393,12 @@ function viewStudy() {
            <button class="check" style="width:44px;height:44px" data-a="toggleDone" data-id="${it.id}" data-key="${key}" data-dur="${it.dur}" aria-label="완료"></button>`}
     </div>`;
   }).join("");
-  const paused = data.routines.filter((r) => Core.isPaused(r, key));
-  const others = data.routines.filter((r) => !(r.days || []).includes(d.getDay()) && !Core.isPaused(r, key));
+  const studyRs = data.routines.filter((r) => r.type !== "exercise");
+  const paused = studyRs.filter((r) => Core.isPaused(r, key));
+  const others = studyRs.filter((r) => !(r.days || []).includes(d.getDay()) && !Core.isPaused(r, key));
   return `<div class="col">
-  <div class="between"><h1>공부</h1><button class="btn green" data-a="newRoutine">＋ 루틴</button></div>
+  ${routineSeg()}
+  <div class="between"><h1>공부</h1><button class="btn green" data-a="newRoutine">＋ 공부 루틴</button></div>
   <div class="card">
     <div class="between"><b>이번 주 달성</b><span class="sub">${streak ? `${streak}일 연속` : "오늘부터 시작!"}</span></div>
     <div class="week" style="margin-top:12px">${week.join("")}</div>
@@ -397,27 +413,107 @@ function viewStudy() {
 </div>`;
 }
 
+function routineSeg() {
+  return `<div class="chips"><button class="chip ${S.rseg === "study" ? "on" : ""}" data-a="rseg" data-v="study" style="flex:1">📚 공부</button><button class="chip ${S.rseg === "exercise" ? "on" : ""}" data-a="rseg" data-v="exercise" style="flex:1">💪 운동</button></div>`;
+}
+
+// ---------- 운동 ----------
+function viewExercise() {
+  const d = today(), key = ymd(d);
+  const ws = Core.weekStart(d);
+  const goal = data.settings.exWeeklyGoal || 3;
+  const wk = Core.exRange(data, ws, 7);
+  const streak = Core.exStreak(data, d);
+  const week = [];
+  for (let i = 0; i < 7; i++) {
+    const dt = addDays(ws, i), k = ymd(dt), x = Core.dayExercise(data, dt);
+    const on = x.count > 0;
+    week.push(`<div><div class="b" style="background:${on ? "#8b5cf6" : "var(--line)"};color:${on ? "#fff" : "var(--sub)"};${k === key ? "outline:2px solid #8b5cf6" : ""}">${on ? (x.count > 1 ? x.count : "✓") : k > key ? "" : "–"}</div><div class="mini" style="${dayColor(dt) ? `color:${dayColor(dt)}` : ""}">${DOW[dt.getDay()]}</div></div>`);
+  }
+  const today_ = Core.dayExercise(data, d);
+  const exRs = data.routines.filter((r) => r.type === "exercise");
+  const rows = today_.items.map((it) => `<div class="card row" style="padding:12px 14px">
+      <div style="width:44px;height:44px;border-radius:14px;background:${it.c}22;color:${it.c};display:flex;align-items:center;justify-content:center;font-weight:800;flex:none">${esc(it.title.slice(0, 1))}</div>
+      <div style="flex:1;min-width:0" data-a="editRoutine" data-id="${it.id}">
+        <div style="font-size:16px;font-weight:700;${it.done ? "text-decoration:line-through;color:var(--sub)" : ""}">${esc(it.title)}</div>
+        <div class="mini">${daysLabel(it.src.days)} ${it.allDay ? "언제든" : it.start} · 목표 ${fmtDur(it.dur)}${it.done ? " · 완료" : it.skipped ? " · 건너뜀" : ""}</div>
+      </div>
+      ${it.done ? `<select class="input" aria-label="운동한 시간" data-in="exMin" data-id="${it.id}" style="width:auto;padding:8px 8px;font-size:15px">${minOptions(it.exMin)}</select>` : ""}
+      <button class="check ${it.done ? "on" : ""}" style="width:44px;height:44px" data-a="toggleDone" data-id="${it.id}" data-key="${key}" data-dur="0" aria-label="${it.done ? "완료 취소" : "운동 완료"}">${it.done ? I.check : ""}</button>
+    </div>`).join("");
+  const logs = today_.logs.map((l) => `<div class="item"><div class="bar" style="background:${Core.exColor(l.name)}"></div><div class="title">${esc(l.name)} · ${fmtDur(l.min || 0)}${l.memo ? `<div class="mini">${esc(l.memo)}</div>` : ""}</div><span class="tag" style="color:#8b5cf6;background:#8b5cf61f">기록</span><button class="link" style="color:var(--sub);font-size:13px" data-a="delExLog" data-id="${l.id}">삭제</button></div>`).join("");
+  return `<div class="col">
+  ${routineSeg()}
+  <div class="between"><h1>운동</h1><button class="btn" style="background:#8b5cf6;color:#fff" data-a="newExRoutine">＋ 운동 루틴</button></div>
+  <div class="card">
+    <div class="between"><b>이번 주 ${wk.count}회 / 목표 ${goal}회 · ${fmtHM(wk.minutes)}</b><span class="sub">${streak ? `${streak}일 연속` : "오늘 시작해요!"}</span></div>
+    <div class="prog" style="height:8px"><div style="width:${Math.min(100, Math.round((wk.count / goal) * 100))}%;background:#8b5cf6"></div></div>
+    <div class="week" style="margin-top:12px">${week.join("")}</div>
+  </div>
+  <div class="between"><h2>오늘 운동</h2><span class="sub">${today_.count ? `${today_.count}개 · ${fmtDur(today_.minutes)}` : "아직 안 했어요"}</span></div>
+  ${rows}
+  <div class="card col" style="gap:10px">
+    <div class="sub">방금 한 운동 체크하기</div>
+    <div class="chips">${Core.EX_TYPES.map((t) => `<button class="chip" style="${S.exPick === t.name ? `background:${t.c};color:#fff;font-weight:700` : `background:${t.c}1f;color:${t.c}`}" data-a="exPick" data-name="${t.name}">${t.name}</button>`).join("")}</div>
+    <div class="sub">운동한 시간</div>
+    <div class="chips">${[10, 20, 30, 45, 60, 90].map((m) => `<button class="chip blue ${S.exMinPick === m ? "on" : ""}" data-a="exMinPick" data-m="${m}">${fmtDur(m)}</button>`).join("")}</div>
+    <label class="field" style="padding:0;border:none;min-height:40px"><span class="sub">직접 고르기</span><select class="input" data-in="exMinPick" style="width:auto;padding:8px 10px">${minOptions(S.exMinPick)}</select></label>
+    <input class="input" id="exMemo" placeholder="메모 (선택) 예: 5km, 팔굽혀펴기 3세트" style="padding:9px 12px">
+    <button class="btn full" style="background:#8b5cf6;color:#fff;font-size:16px" data-a="addExLog">✓ ${esc(S.exPick)} ${fmtDur(S.exMinPick)} 했어요</button>
+  </div>
+  ${logs ? `<div class="list">${logs}</div>` : ""}
+  ${exHeatmap(d)}
+  ${exRs.length ? `<h2>운동 루틴</h2><div class="list">${exRs.map((r) => `<div class="item" data-a="editRoutine" data-id="${r.id}"><div class="bar" style="background:${r.color}"></div><div class="title">${esc(r.subject)}<div class="mini">${daysLabel(r.days)} ${r.start || "언제든"} · ${fmtDur(r.dur)}${Core.isPaused(r, key) ? " · 멈춤" : ""}</div></div><span class="mini">수정</span></div>`).join("")}</div>` : `<div class="card empty">＋ 운동 루틴으로 러닝·탁구·맨몸운동을 요일별로 등록하면<br>그날 화면에 나오고 알림도 와요.</div>`}
+  <div class="list"><label class="field"><span>주간 목표</span><select data-in="set.exWeeklyGoal">${[1, 2, 3, 4, 5, 6, 7, 10, 14].map((n) => `<option value="${n}" ${n === goal ? "selected" : ""}>주 ${n}회</option>`).join("")}</select></label></div>
+</div>`;
+}
+// 운동 시간 고르기 (스크롤 휠): 5분 ~ 3시간
+function minOptions(cur) {
+  const list = [];
+  for (let m = 5; m <= 180; m += 5) list.push(m);
+  if (cur && !list.includes(cur)) list.push(cur), list.sort((a, b) => a - b);
+  return list.map((m) => `<option value="${m}" ${m === cur ? "selected" : ""}>${fmtDur(m)}</option>`).join("");
+}
+function exHeatmap(d) {
+  const weeks = 16, start = addDays(Core.weekStart(d), -7 * (weeks - 1));
+  const lv = (n) => (n <= 0 ? "var(--line)" : n === 1 ? "#c4b5fd" : n === 2 ? "#8b5cf6" : "#6d28d9");
+  let cols = "", total = 0;
+  for (let w = 0; w < weeks; w++) {
+    let cells = "";
+    for (let i = 0; i < 7; i++) {
+      const dt = addDays(start, w * 7 + i), k = ymd(dt), n = k > todayKey() ? -1 : Core.dayExercise(data, dt).count;
+      if (n > 0) total++;
+      cells += `<i style="display:block;width:100%;aspect-ratio:1;border-radius:3px;background:${n < 0 ? "transparent" : lv(n)}"></i>`;
+    }
+    cols += `<div style="display:grid;gap:3px">${cells}</div>`;
+  }
+  return `<div class="card"><div class="between"><b>운동 잔디</b><span class="sub">최근 16주 · ${total}일</span></div><div style="display:grid;grid-template-columns:repeat(${weeks},minmax(0,1fr));gap:3px;margin-top:12px">${cols}</div></div>`;
+}
+
 // ---------- 공부 루틴 편집 ----------
 function viewRoutine() {
   const r = S.routine;
   const durs = [10, 15, 20, 25, 30, 40, 45, 50, 60, 90, 120, 180];
   const alerts = [[-1, "알림 없음"], ...[0, 1, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120].map((m) => [m, Core.alertLabel(m)])];
   if (r.alertMin != null && !alerts.some(([v]) => v === r.alertMin)) alerts.push([r.alertMin, Core.alertLabel(r.alertMin)]);
+  const ex = r.type === "exercise";
   return `<div class="col">
-  <div class="top"><button class="link" data-a="closeScreen">취소</button><h2>${r.id ? "루틴 수정" : "새 공부 루틴"}</h2><button class="link b" data-a="saveRoutine">저장</button></div>
-  <input class="input" id="rSubject" placeholder="과목 (예: 영어 단어)" value="${esc(r.subject)}" data-in="r.subject">
+  <div class="top"><button class="link" data-a="closeScreen">취소</button><h2>${r.id ? (ex ? "운동 루틴 수정" : "루틴 수정") : ex ? "새 운동 루틴" : "새 공부 루틴"}</h2><button class="link b" data-a="saveRoutine">저장</button></div>
+  <input class="input" id="rSubject" placeholder="${ex ? "운동 (예: 러닝)" : "과목 (예: 영어 단어)"}" value="${esc(r.subject)}" data-in="r.subject">
+  ${ex ? `<div class="chips">${Core.EX_TYPES.map((t) => `<button class="chip" style="${r.subject === t.name ? `background:${t.c};color:#fff;font-weight:700` : `background:${t.c}1f;color:${t.c}`}" data-a="rExName" data-name="${t.name}">${t.name}</button>`).join("")}</div>` : ""}
   <div class="card col" style="gap:10px">
     <div class="sub">요일</div>
     <div class="chips">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<button class="chip blue ${r.days.includes(i) ? "on" : ""}" data-a="rDay" data-d="${i}" style="flex:1;min-width:40px">${DOW[i]}</button>`).join("")}</div>
     <div class="chips"><button class="chip" data-a="rDays" data-set="1,2,3,4,5">평일</button><button class="chip" data-a="rDays" data-set="0,6">주말</button><button class="chip" data-a="rDays" data-set="0,1,2,3,4,5,6">매일</button></div>
   </div>
   <div class="list">
-    <label class="field"><span>시작</span><input type="time" value="${r.start}" data-in="r.start"></label>
-    <label class="field"><span>공부 시간</span><select data-in="r.dur">${durs.map((m) => `<option value="${m}" ${m === r.dur ? "selected" : ""}>${fmtDur(m)}</option>`).join("")}</select></label>
+    ${ex ? `<div class="field"><span>시간 정하기<div class="mini">끄면 '언제든' (알림 없음)</div></span><label class="switch"><input type="checkbox" ${r.start ? "checked" : ""} data-in="r.timed"><span></span></label></div>` : ""}
+    ${!ex || r.start ? `<label class="field"><span>시작</span><input type="time" value="${r.start}" data-in="r.start"></label>` : ""}
+    <label class="field"><span>${ex ? "운동 시간" : "공부 시간"}</span><select data-in="r.dur">${durs.map((m) => `<option value="${m}" ${m === r.dur ? "selected" : ""}>${fmtDur(m)}</option>`).join("")}</select></label>
     <label class="field"><span>알림</span><select data-in="r.alertMin">${alerts.map(([v, t]) => `<option value="${v}" ${v === r.alertMin ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-    <label class="field"><span>주간 목표</span><select data-in="r.weeklyGoalMin">${[0, 60, 120, 180, 240, 300, 420, 600, 840].map((m) => `<option value="${m}" ${m === (r.weeklyGoalMin || 0) ? "selected" : ""}>${m ? "주 " + fmtDur(m) : "없음"}</option>`).join("")}</select></label>
+    ${ex ? "" : `<label class="field"><span>주간 목표</span><select data-in="r.weeklyGoalMin">${[0, 60, 120, 180, 240, 300, 420, 600, 840].map((m) => `<option value="${m}" ${m === (r.weeklyGoalMin || 0) ? "selected" : ""}>${m ? "주 " + fmtDur(m) : "없음"}</option>`).join("")}</select></label>`}
   </div>
-  <div class="card"><div class="sub" style="margin-bottom:10px">색</div><div class="chips">${ROUTINE_COLORS.map((c) => `<button data-a="rColor" data-c="${c}" aria-label="색" style="width:40px;height:40px;border-radius:50%;border:${r.color === c ? "3px solid var(--text)" : "none"};background:${c}"></button>`).join("")}</div></div>
+  <div class="card"><div class="sub" style="margin-bottom:10px">색</div><div class="chips">${(ex ? Core.EX_TYPES.map((t) => t.c).concat(["#ec4899", "#10b981"]) : ROUTINE_COLORS).map((c) => `<button data-a="rColor" data-c="${c}" aria-label="색" style="width:40px;height:40px;border-radius:50%;border:${r.color === c ? "3px solid var(--text)" : "none"};background:${c}"></button>`).join("")}</div></div>
   <div class="list">
     <div class="field"><span>잠깐 멈추기<div class="mini">시험 기간·휴가 때 지우지 않고 멈춰요</div></span><label class="switch"><input type="checkbox" ${r.paused ? "checked" : ""} data-in="r.paused"><span></span></label></div>
     ${r.paused ? optDate("이 날까지 (없으면 계속)", r.pausedUntil || "", "r.pausedUntil", ymd(addDays(today(), 7))) : ""}
@@ -621,6 +717,7 @@ function viewWrapup() {
   const mins = studyMinutes(key);
   const streak = Core.streak(data, d);
   const left = st.items.filter((it) => !it.done && !it.skipped);
+  const exLeft = Core.dayExercise(data, d).left;
   const todos = data.todos.filter((t) => !t.done && t.due && t.due <= key);
   const tmr = Core.itemsForDate(data, addDays(d, 1));
   const doneAll = items.filter((i) => i.done).length;
@@ -633,7 +730,8 @@ function viewWrapup() {
     <div class="glass" style="text-align:center"><b style="font-size:20px;color:#fbbf24">${streak}일</b><div class="sub" style="font-size:12px">연속</div></div>
   </div>
   <h2 style="color:#fff">못 끝낸 일</h2>
-  ${left.length || todos.length ? left.map((it) => `<div class="glass col" style="gap:10px"><div><b>${esc(it.title)}</b><div class="sub" style="font-size:12px">공부 · ${fmtDur(it.dur)} · ${it.start} 예정</div></div>
+  ${left.length || todos.length || exLeft.length ? exLeft.map((it) => `<div class="glass col" style="gap:10px"><div><b>💪 ${esc(it.title)}</b><div class="sub" style="font-size:12px">운동 · ${it.allDay ? "언제든" : it.start + " 예정"}</div></div>
+    <div class="row" style="gap:8px"><button class="btn primary" data-a="toggleDone" data-id="${it.id}" data-key="${key}" data-dur="0">했어요</button><button class="btn" data-a="skipStudy" data-id="${it.id}">오늘은 쉬기</button></div></div>`).join("") + left.map((it) => `<div class="glass col" style="gap:10px"><div><b>${esc(it.title)}</b><div class="sub" style="font-size:12px">공부 · ${fmtDur(it.dur)} · ${it.start} 예정</div></div>
     <div class="row" style="gap:8px"><button class="btn primary" data-a="moveStudy" data-id="${it.id}">내일로 넘기기</button><button class="btn" data-a="skipStudy" data-id="${it.id}">건너뛰기</button><button class="btn" data-a="toggleDone" data-id="${it.id}" data-key="${key}" data-dur="${it.dur}">했어요</button></div></div>`).join("")
     + todos.map((t) => `<div class="glass col" style="gap:10px"><div><b>${esc(t.title)}</b><div class="sub" style="font-size:12px">할 일 · 마감 ${t.due.slice(5).replace("-", "/")}</div></div>
     <div class="row" style="gap:8px"><button class="btn primary" data-a="todoTomorrow" data-id="${t.id}">내일로 넘기기</button><button class="btn" data-a="toggleTodo" data-id="${t.id}">했어요</button></div></div>`).join("")
@@ -721,6 +819,7 @@ function viewReport() {
     <b>과목별</b>
     ${subs.length ? subs.map(([id, v], i) => `<div><div class="between" style="font-size:14px"><span>${esc(nameOf(id))}</span><span class="sub">${fmtDur(v)}</span></div><div class="prog" style="height:8px;margin-top:6px"><div style="width:${Math.round((v / smax) * 100)}%;background:${colorOf(id, i)}"></div></div></div>`).join("") : `<div class="empty">아직 기록이 없어요. 공부를 완료하거나 타이머를 쓰면 쌓여요.</div>`}
   </div>
+  ${exReport(start, len, prevStart, prevLen, isWeek)}
   ${heatmap(d)}
   ${isWeek ? retroBlock(start) : ""}
   ${memoList()}
@@ -728,6 +827,16 @@ function viewReport() {
 }
 
 
+function exReport(start, len, prevStart, prevLen, isWeek) {
+  const cur = Core.exRange(data, start, len), prev = Core.exRange(data, prevStart, prevLen);
+  if (!cur.count && !prev.count && !data.routines.some((r) => r.type === "exercise")) return "";
+  const names = Object.entries(cur.byName).sort((a, b) => b[1] - a[1]);
+  const max = names.length ? names[0][1] : 1;
+  const diff = cur.count - prev.count;
+  return `<div class="card col"><div class="between"><b>💪 운동</b><span class="sub">${cur.count}회 · ${fmtHM(cur.minutes)} · ${isWeek ? "지난주" : "지난달"}보다 ${diff >= 0 ? "+" : ""}${diff}회</span></div>
+    ${names.length ? names.map(([nm, n]) => `<div><div class="between" style="font-size:14px"><span>${esc(nm)}</span><span class="sub">${n}회 · ${fmtDur(cur.minByName[nm] || 0)}</span></div><div class="prog" style="height:8px;margin-top:6px"><div style="width:${Math.round((n / max) * 100)}%;background:${Core.exColor(nm)}"></div></div></div>`).join("") : `<div class="empty">아직 운동 기록이 없어요.</div>`}
+  </div>`;
+}
 function goalBlock(d) {
   const rs = data.routines.filter((r) => r.weeklyGoalMin > 0);
   if (!rs.length) return "";
@@ -916,7 +1025,7 @@ function render() {
   else if (S.screen === "memo") html = viewMemo();
   else if (S.screen === "plan") html = viewPlan();
   else {
-    html = ({ today: viewToday, calendar: viewCalendar, study: viewStudy, report: viewReport, settings: viewSettings }[S.tab])();
+    html = ({ today: viewToday, calendar: viewCalendar, study: () => (S.rseg === "exercise" ? viewExercise() : viewStudy()), report: viewReport, settings: viewSettings }[S.tab])();
     html += navBar();
     if (S.tab === "today") html += `<button class="fab" data-a="newEvent" data-date="${S.tab === "calendar" ? S.sel : todayKey()}" aria-label="일정 추가">${I.plus}</button>`;
   }
@@ -960,15 +1069,18 @@ const A = {
     const ev = data.events.find((e) => e.id === id);
     let dur = +el.dataset.dur || 0;
     if (ev && ev.cat === "study" && ev.end) dur = toMin(ev.end) - toMin(ev.start);
+    const rr = data.routines.find((r) => r.id === id);
+    if (rr && rr.type === "exercise") dur = 0; // 운동은 공부 시간에 안 셈
     toggleStudyDone(key, id, dur);
-    save(isDone(key, id) ? "완료! 👏" : "완료 취소");
+    save(isDone(key, id) ? (rr && rr.type === "exercise" ? "운동 완료! 💪" : "완료! 👏") : "완료 취소");
     render();
   },
   openItem(el) {
     const id = el.dataset.id, key = el.dataset.key;
-    if (el.dataset.kind === "study") { openRoutine(data.routines.find((r) => r.id === id)); return; }
+    if (el.dataset.kind === "study" || el.dataset.kind === "exercise") { openRoutine(data.routines.find((r) => r.id === id)); return; }
     const ev = data.events.find((e) => e.id === id); if (ev) openEditor(ev, key);
   },
+  openEx() { S.tab = "study"; S.rseg = "exercise"; S.screen = null; render(); window.scrollTo(0, 0); },
   openEvent(el) { const ev = data.events.find((e) => e.id === el.dataset.id); if (ev) openEditor(ev, el.dataset.key); },
   newEvent(el) { openEditor(blankEvent(el.dataset.date)); },
   // 달력
@@ -994,6 +1106,19 @@ const A = {
   todoTomorrow(el) { const t = data.todos.find((x) => x.id === el.dataset.id); if (!t) return; t.due = ymd(addDays(today(), 1)); save("내일로 넘겼어요"); render(); },
   // 공부
   newRoutine() { openRoutine(null); },
+  newExRoutine() { openRoutine({ id: null, type: "exercise", subject: "러닝", days: [1, 3, 5], start: "20:00", dur: 30, alertMin: 10, color: Core.exColor("러닝") }); },
+  rseg(el) { S.rseg = el.dataset.v; render(); },
+  rExName(el) { S.routine.subject = el.dataset.name; S.routine.color = Core.exColor(el.dataset.name); render(); },
+  exPick(el) { S.exPick = el.dataset.name; render(); },
+  exMinPick(el) { S.exMinPick = +el.dataset.m; render(); },
+  addExLog() {
+    const memoEl = document.getElementById("exMemo");
+    const memo = memoEl ? memoEl.value.trim() : "";
+    const key = todayKey();
+    (data.exLog[key] = data.exLog[key] || []).push({ id: newId(), name: S.exPick, min: S.exMinPick, memo });
+    save(`${S.exPick} ${fmtDur(S.exMinPick)} 체크! 💪`); render();
+  },
+  delExLog(el) { const key = todayKey(); data.exLog[key] = (data.exLog[key] || []).filter((l) => l.id !== el.dataset.id); if (!data.exLog[key].length) delete data.exLog[key]; save("삭제했어요"); render(); },
   editRoutine(el) { openRoutine(data.routines.find((r) => r.id === el.dataset.id)); },
   rDay(el) { const d = +el.dataset.d, a = S.routine.days; const i = a.indexOf(d); i >= 0 ? a.splice(i, 1) : a.push(d); render(); },
   rDays(el) { S.routine.days = el.dataset.set.split(",").map(Number); render(); },
@@ -1002,7 +1127,8 @@ const A = {
     const r = S.routine;
     if (!r.subject.trim()) return err("과목을 입력해 주세요.");
     if (!r.days.length) return err("요일을 하나 이상 골라 주세요.");
-    if (!r.start) return err("시작 시간을 골라 주세요.");
+    if (!r.start && r.type !== "exercise") return err("시작 시간을 골라 주세요.");
+    delete r._lastStart; delete r.timed;
     r.subject = r.subject.trim();
     if (r.id) { const i = data.routines.findIndex((x) => x.id === r.id); data.routines[i] = r; }
     else { r.id = newId(); r.since = todayKey(); data.routines.push(r); }
@@ -1169,6 +1295,10 @@ function onInput(el, final) {
   else if (k === "todoDue") S.todoDue = v;
   else if (k === "search") { S.search = v; const box = document.getElementById("searchRes"); if (box) { const tmp = document.createElement("div"); tmp.innerHTML = viewSearch(); box.innerHTML = tmp.querySelector("#searchRes").innerHTML; } }
   else if (k === "quick") { /* 채우기 누를 때 처리 */ }
+  else if (k === "exMinPick") { if (final) { S.exMinPick = +v; render(); } }
+  else if (k === "exMin") {
+    if (final) { const key = todayKey(); (data.exMin[key] = data.exMin[key] || {})[el.dataset.id] = +v; saveSoon("운동 시간을 고쳤어요"); }
+  }
   else if (k.startsWith("retro.")) {
     const w = el.dataset.week; const r = data.retros[w] = data.retros[w] || {};
     r[k.slice(6)] = v;
@@ -1178,6 +1308,7 @@ function onInput(el, final) {
     const f = k.slice(2);
     S.routine[f] = f === "dur" || f === "alertMin" || f === "weeklyGoalMin" ? +v : v;
     if (f === "paused" && final) { if (!v) S.routine.pausedUntil = ""; render(); }
+    if (f === "timed" && final) { S.routine.start = v ? (S.routine._lastStart || "20:00") : ""; if (!v) S.routine._lastStart = S.routine.start || "20:00"; delete S.routine.timed; render(); }
   } else if (k.startsWith("ev.")) {
     const f = k.slice(3), ev = S.edit.ev;
     if (f === "until") ev.repeat.until = v; else if (f === "travelMin" || f === "examGoalMin") ev[f] = +v; else ev[f] = v;
@@ -1200,8 +1331,8 @@ function onInput(el, final) {
     saveDevice(); toast("저장했어요");
   } else if (k.startsWith("set.") && final) {
     const f = k.slice(4);
-    data.settings[f] = el.type === "checkbox" ? v : ["goalMin", "focusMin", "breakMin", "commuteMin"].includes(f) ? +v : v;
-    if (f === "workOn") render();
+    data.settings[f] = el.type === "checkbox" ? v : ["goalMin", "focusMin", "breakMin", "commuteMin", "exWeeklyGoal"].includes(f) ? +v : v;
+    if (f === "workOn" || f === "exWeeklyGoal") render();
     if (f === "sleepTime" && (v === "00:00" || !v)) data.settings.sleepTime = "24:00";
     if (f === "useDaljam") {
       if (v && BOOT.daljam) { data.settings.wakeTime = BOOT.daljam.wake; data.settings.sleepTime = BOOT.daljam.sleep; }

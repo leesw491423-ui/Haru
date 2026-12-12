@@ -200,11 +200,13 @@ function buildNotifications(data, device) {
           if (at > now) out.push({ id: `go-${it.id}-${key}`, at, title: `출발할 시간이에요 · ${it.title}`, body: `${it.start} 시작${it.place ? " · " + it.place : ""} · 이동 ${it.src.travelMin}분`, snooze: true });
         }
       } else {
+        if (it.allDay) continue; // 시간 안 정한 운동은 알림 없음
         const m = it.src.alertMin ?? 5;
         if (m < 0) continue;
         const at = new Date(base); at.setHours(0, it.startMin - m, 0, 0);
         if (at <= now) continue;
-        out.push({ id: `st-${it.id}-${key}`, at, title: `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}`, doneId: it.id, doneKey: key, snooze: true });
+        const ex = it.kind === "exercise";
+        out.push({ id: `${ex ? "ex" : "st"}-${it.id}-${key}`, at, title: ex ? `${it.title} 할 시간이에요 💪` : `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}`, doneId: it.id, doneKey: key, snooze: true });
       }
     }
     // 복습 알림
@@ -365,7 +367,7 @@ function buildWidget(data) {
   for (const it of left.slice(0, max)) {
     const row = w.addStack(); row.centerAlignContent(); row.spacing = 8;
     const bar = row.addStack(); bar.size = new Size(3, 16); bar.backgroundColor = new Color(it.c); bar.cornerRadius = 2;
-    const tm = addLine(row, it.allDay ? "종일" : it.start, 13, sub, false); tm.font = Font.regularMonospacedSystemFont(13);
+    const tm = addLine(row, it.allDay ? (it.kind === "exercise" ? "언제든" : "종일") : it.start, 13, sub, false); tm.font = Font.regularMonospacedSystemFont(13);
     addLine(row, it.title, 13, dark, false);
     w.addSpacer(4);
   }
@@ -394,10 +396,16 @@ async function exportCSV(data) {
   }
   const events = [["제목", "분류", "날짜", "끝나는 날", "시작", "종료", "하루 종일", "반복", "장소", "메모"]];
   for (const e of data.events) events.push([e.title, (C.CATS[e.cat] || {}).name || "", e.date, e.endDate || "", e.allDay ? "" : e.start, e.allDay ? "" : e.end || "", e.allDay ? "O" : "", C.repeatLabel(e), e.place, e.memo]);
+  const ex = [["날짜", "운동", "시간(분)", "방법", "메모"]];
+  const dates = new Set([...Object.keys(data.done), ...Object.keys(data.exLog || {})]);
+  for (const key of [...dates].sort()) {
+    for (const id of data.done[key] || []) { const r = data.routines.find((x) => x.id === id && x.type === "exercise"); if (r) ex.push([key, r.subject, ((data.exMin || {})[key] || {})[id] ?? r.dur, "루틴 체크", ""]); }
+    for (const l of (data.exLog || {})[key] || []) ex.push([key, l.name, l.min || "", "바로 기록", l.memo || ""]);
+  }
   const todos = [["할 일", "마감", "완료"]];
   for (const t of data.todos) todos.push([t.title, t.due || "", t.done ? "O" : ""]);
   const fm = FileManager.local(), dir = fm.temporaryDirectory(), stamp = C.ymd(new Date());
-  const files = [["하루-공부기록", study], ["하루-일정", events], ["하루-할일", todos]].map(([n, rows]) => {
+  const files = [["하루-공부기록", study], ["하루-운동기록", ex], ["하루-일정", events], ["하루-할일", todos]].map(([n, rows]) => {
     const p = fm.joinPath(dir, `${n}-${stamp}.csv`); fm.writeString(p, csv(rows)); return p;
   });
   await ShareSheet.present(files);
@@ -411,7 +419,7 @@ async function handleAction(q, data, device) {
       list.push(q.id);
       const r = data.routines.find((x) => x.id === q.id);
       const log = data.study[q.key] || (data.study[q.key] = {});
-      if (r && (log[q.id] || 0) < r.dur) { log["auto:" + q.id] = r.dur - (log[q.id] || 0); log[q.id] = r.dur; }
+      if (r && r.type !== "exercise" && (log[q.id] || 0) < r.dur) { log["auto:" + q.id] = r.dur - (log[q.id] || 0); log[q.id] = r.dur; }
       saveData(data, device, false, "알림 완료");
     }
     return "완료로 기록했어요 👏";
