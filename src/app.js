@@ -495,7 +495,12 @@ async function main() {
     const [cmd, ...rest] = action.split(":");
     const arg = rest.join(":");
     try {
-      if (cmd === "save") {
+      if (cmd === "close") {
+        // 앱을 떠났을 때만 종료 (돌아와서 늦게 도착한 요청이면 무시)
+        let state = "hidden";
+        try { state = await wv.evaluateJavaScript("document.visibilityState"); } catch (_) {}
+        if (state !== "visible") break;
+      } else if (cmd === "save") {
         await mergeSave();
         await resched();
       } else if (cmd === "timer") {

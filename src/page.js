@@ -1140,6 +1140,8 @@ document.addEventListener("keydown", (e) => {
   if (k === "quick") { e.preventDefault(); A.quickFill(); }
   if (k === "todoText") { e.preventDefault(); A.addTodo(); }
 });
+// 다른 앱으로 나가면 스크립트를 끝냄 → 홈 화면 아이콘을 다시 눌러도 "이미 실행 중" 오류가 안 남
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") go("close"); });
 // 1분마다 오늘 화면 갱신 (지금/다음)
 setInterval(() => { if (!S.screen && (S.tab === "today")) render(); }, 60000);
 
