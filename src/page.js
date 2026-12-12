@@ -4,7 +4,14 @@ let data = BOOT.data;
 let device = BOOT.device;
 const { DOW, CATS, ROUTINE_COLORS, ymd, parseYmd, addDays, toMin, fromMin, nowMin, fmtDur, fmtHM, dateLabel, newId } = Core;
 
-window.HARU = { data, device, onSaved: null };
+window.HARU = {
+  data, device, onSaved: null,
+  // 다른 기기 변경을 합친 최신 데이터가 오면 반영
+  receive(next) {
+    data = next; window.HARU.data = data;
+    if (!S.screen || S.screen === "wrapup" || S.screen === "search") render();
+  },
+};
 
 // ---------- Scriptable과 통신 (차례대로 하나씩) ----------
 const outbox = [];
@@ -297,7 +304,8 @@ function viewStudy() {
            <button class="check" style="width:44px;height:44px" data-a="toggleDone" data-id="${it.id}" data-key="${key}" data-dur="${it.dur}" aria-label="완료"></button>`}
     </div>`;
   }).join("");
-  const others = data.routines.filter((r) => !(r.days || []).includes(d.getDay()));
+  const paused = data.routines.filter((r) => Core.isPaused(r, key));
+  const others = data.routines.filter((r) => !(r.days || []).includes(d.getDay()) && !Core.isPaused(r, key));
   return `<div class="col">
   <div class="between"><h1>공부</h1><button class="btn green" data-a="newRoutine">＋ 루틴</button></div>
   <div class="card">
@@ -308,6 +316,7 @@ function viewStudy() {
   <div class="between"><h2>오늘 루틴</h2><span class="sub">${st.doneCount} / ${st.total} 완료 · ${fmtHM(studyMinutes(key))}</span></div>
   ${rows || `<div class="card empty">오늘은 공부 루틴이 없어요.<br>＋ 루틴으로 과목·요일·시간을 등록하면 매일 자동으로 나와요.</div>`}
   <button class="btn full" style="background:#064e3b;color:#fff" data-a="startTimer" data-id="">자유 공부 타이머</button>
+  ${paused.length ? `<h2>멈춘 루틴</h2><div class="list">${paused.map((r) => `<div class="item" data-a="editRoutine" data-id="${r.id}"><div class="bar" style="background:${r.color};opacity:.4"></div><div class="title" style="color:var(--sub)">${esc(r.subject)}<div class="mini">${r.pausedUntil ? `${r.pausedUntil.slice(5).replace("-", "/")}까지 멈춤` : "멈춤"} · ${daysLabel(r.days)} ${r.start}</div></div><button class="link" data-a="resumeRoutine" data-id="${r.id}">다시 시작</button></div>`).join("")}</div>` : ""}
   ${others.length ? `<h2>다른 날 루틴</h2><div class="list">${others.map((r) => `<div class="item" data-a="editRoutine" data-id="${r.id}"><div class="bar" style="background:${r.color}"></div><div class="title">${esc(r.subject)}<div class="mini">${daysLabel(r.days)} ${r.start} · ${fmtDur(r.dur)}</div></div><span class="mini">수정</span></div>`).join("")}</div>` : ""}
 </div>`;
 }
@@ -331,6 +340,10 @@ function viewRoutine() {
     <label class="field"><span>알림</span><select data-in="r.alertMin">${alerts.map(([v, t]) => `<option value="${v}" ${v === r.alertMin ? "selected" : ""}>${t}</option>`).join("")}</select></label>
   </div>
   <div class="card"><div class="sub" style="margin-bottom:10px">색</div><div class="chips">${ROUTINE_COLORS.map((c) => `<button data-a="rColor" data-c="${c}" aria-label="색" style="width:40px;height:40px;border-radius:50%;border:${r.color === c ? "3px solid var(--text)" : "none"};background:${c}"></button>`).join("")}</div></div>
+  <div class="list">
+    <div class="field"><span>잠깐 멈추기<div class="mini">시험 기간·휴가 때 지우지 않고 멈춰요</div></span><label class="switch"><input type="checkbox" ${r.paused ? "checked" : ""} data-in="r.paused"><span></span></label></div>
+    ${r.paused ? `<label class="field"><span>이 날까지 (비우면 계속)</span><input type="date" value="${r.pausedUntil || ""}" data-in="r.pausedUntil"></label>` : ""}
+  </div>
   <div class="err" id="err"></div>
   ${r.id ? `<button class="btn full danger ${S.confirmDel ? "confirm" : ""}" data-a="delRoutine">${S.confirmDel ? "한 번 더 누르면 삭제돼요" : "루틴 삭제"}</button>` : ""}
 </div>`;
@@ -366,6 +379,7 @@ function viewEditor() {
   </div>
   <textarea class="input" placeholder="메모 (선택)" data-in="ev.memo">${esc(ev.memo)}</textarea>
   <div class="err" id="err"></div>
+  ${ev.id ? `<button class="btn full" data-a="dupEvent">복사해서 새 일정 만들기</button>` : ""}
   ${ev.id && isRepeat && occDate ? `<button class="btn full" data-a="skipOnce">${occDate.slice(5).replace("-", "/")} 이날만 건너뛰기</button>` : ""}
   ${ev.id ? `<button class="btn full danger ${S.confirmDel ? "confirm" : ""}" data-a="delEvent">${S.confirmDel ? "한 번 더 누르면 삭제돼요" : isRepeat ? "반복 일정 전체 삭제" : "일정 삭제"}</button>` : ""}
 </div>`;
@@ -547,11 +561,23 @@ function viewSettings() {
     <label class="field"><span>집중 시간</span><select data-in="set.focusMin">${[15, 20, 25, 30, 40, 45, 50, 60].map((g) => `<option value="${g}" ${g === st.focusMin ? "selected" : ""}>${g}분</option>`).join("")}</select></label>
     <label class="field"><span>휴식 시간</span><select data-in="set.breakMin">${[3, 5, 10, 15].map((g) => `<option value="${g}" ${g === st.breakMin ? "selected" : ""}>${g}분</option>`).join("")}</select></label>
   </div>
+  <h2>수면 시간</h2>
+  <div class="list">
+    <label class="field"><span>기상</span><input type="time" value="${st.wakeTime}" data-in="set.wakeTime"></label>
+    <label class="field"><span>취침</span><input type="time" value="${st.sleepTime === "24:00" ? "00:00" : st.sleepTime}" data-in="set.sleepTime"></label>
+  </div>
+  <div class="hint">빈 시간 제안은 기상 1시간 뒤부터 취침 1시간 전까지만 찾아요.</div>
   <h2>하루 마무리</h2>
   <div class="list">
     <div class="field"><span>마무리 알림</span><label class="switch"><input type="checkbox" ${st.wrapupOn ? "checked" : ""} data-in="set.wrapupOn"><span></span></label></div>
     <label class="field"><span>시각</span><input type="time" value="${st.wrapupTime}" data-in="set.wrapupTime"></label>
     <div class="field"><span>지금 마무리 화면 보기</span><button class="link" data-a="screen" data-s="wrapup">열기</button></div>
+  </div>
+  <h2>알림이 끊기지 않게</h2>
+  <div class="card col" style="gap:8px;font-size:14px;line-height:1.6">
+    <div>알림은 앞으로 7일 치를 예약해요. 앱을 오래 안 열어도 알림이 계속 오도록 단축어 자동화를 한 번만 만들어 두세요.</div>
+    <div class="sub" style="font-size:13px">단축어 앱 › 자동화 › ＋ › 특정 시간(매일 07:00, 즉시 실행) › 동작 'Run Script'에서 하루 선택 › <b>실행 시 열기 끄기</b></div>
+    <div class="mini">마지막 알림 예약: ${device.lastSchedule ? fmt(new Date(device.lastSchedule).toISOString()) : "-"}</div>
   </div>
   <h2>동기화</h2>
   <div class="list">
@@ -730,6 +756,7 @@ const A = {
     data.routines = data.routines.filter((x) => x.id !== S.routine.id);
     S.screen = null; S.routine = null; S.confirmDel = false; save("루틴을 삭제했어요"); render();
   },
+  resumeRoutine(el) { const r = data.routines.find((x) => x.id === el.dataset.id); if (!r) return; r.paused = false; r.pausedUntil = ""; save("루틴을 다시 시작해요"); render(); },
   moveStudy(el) { moveStudyToTomorrow(el.dataset.id, el.dataset.start); render(); },
   skipStudy(el) { const list = doneList(todayKey()); if (!list.includes("skip:" + el.dataset.id)) list.push("skip:" + el.dataset.id); save("건너뛰었어요"); render(); },
   // 일정 편집
@@ -770,6 +797,12 @@ const A = {
     if (!S.confirmDel) { S.confirmDel = true; render(); setTimeout(() => { if (S.confirmDel) { S.confirmDel = false; if (S.screen === "editor") render(); } }, 3000); return; }
     data.events = data.events.filter((x) => x.id !== S.edit.ev.id);
     S.screen = null; S.edit = null; S.confirmDel = false; save("일정을 삭제했어요"); render();
+  },
+  dupEvent() {
+    const copy = JSON.parse(JSON.stringify(S.edit.ev));
+    copy.id = null; copy.skip = [];
+    if (S.edit.occDate) copy.date = S.edit.occDate;
+    openEditor(copy); toast("복사했어요 · 고쳐서 저장하세요");
   },
   skipOnce() {
     const { ev, occDate } = S.edit;
@@ -829,6 +862,7 @@ function onInput(el, final) {
   else if (k.startsWith("r.")) {
     const f = k.slice(2);
     S.routine[f] = f === "dur" || f === "alertMin" ? +v : v;
+    if (f === "paused" && final) { if (!v) S.routine.pausedUntil = ""; render(); }
   } else if (k.startsWith("ev.")) {
     const f = k.slice(3), ev = S.edit.ev;
     if (f === "until") ev.repeat.until = v; else ev[f] = v;
@@ -848,6 +882,7 @@ function onInput(el, final) {
   } else if (k.startsWith("set.") && final) {
     const f = k.slice(4);
     data.settings[f] = el.type === "checkbox" ? v : ["goalMin", "focusMin", "breakMin"].includes(f) ? +v : v;
+    if (f === "sleepTime" && (v === "00:00" || !v)) data.settings.sleepTime = "24:00";
     save("저장했어요");
   }
 }
@@ -870,3 +905,4 @@ document.addEventListener("keydown", (e) => {
 setInterval(() => { if (!S.screen && (S.tab === "today")) render(); }, 60000);
 
 render();
+if (BOOT.toast) setTimeout(() => toast(BOOT.toast), 300);

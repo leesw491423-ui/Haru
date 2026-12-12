@@ -84,14 +84,14 @@ function buildNotifications(data, device) {
           const at = new Date(startAt.getTime() - m * 60000);
           if (at <= now) continue;
           const when = m === 0 ? "지금" : m >= 1440 ? `${Math.round(m / 1440)}일 뒤` : m >= 60 ? `${m / 60}시간 뒤` : `${m}분 뒤`;
-          out.push({ id: `ev-${it.id}-${key}-${m}`, at, title: it.title, body: it.allDay ? `${when} · 하루 종일` : `${when} ${it.start}${it.place ? " · " + it.place : ""}` });
+          out.push({ id: `ev-${it.id}-${key}-${m}`, at, title: it.title, body: it.allDay ? `${when} · 하루 종일` : `${when} ${it.start}${it.place ? " · " + it.place : ""}`, snooze: m > 0 });
         }
       } else {
         const m = it.src.alertMin ?? 5;
         if (m < 0) continue;
         const at = new Date(base); at.setHours(0, it.startMin - m, 0, 0);
         if (at <= now) continue;
-        out.push({ id: `st-${it.id}-${key}`, at, title: `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}` });
+        out.push({ id: `st-${it.id}-${key}`, at, title: `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}`, doneId: it.id, doneKey: key, snooze: true });
       }
     }
     // 하루 마무리 알림
@@ -109,7 +109,7 @@ function buildNotifications(data, device) {
 async function rescheduleNotifications(data, device) {
   try {
     const pending = await Notification.allPending();
-    const keepTimer = pending.filter((n) => n.identifier === "haru-timer").map((n) => n.identifier);
+    const keepTimer = pending.filter((n) => n.identifier === "haru-timer" || String(n.identifier).startsWith("snooze-")).map((n) => n.identifier);
     const ours = pending.map((n) => n.identifier).filter((id) => !keepTimer.includes(id));
     if (ours.length) await Notification.removePending(ours);
     if (!device.notify) return 0;
@@ -123,13 +123,27 @@ async function rescheduleNotifications(data, device) {
       n.sound = "default";
       n.setTriggerDate(x.at);
       n.openURL = URLScheme.forRunningScript() + (x.url ? `?open=${x.url}` : "");
+      addNotifActions(n, x);
       await n.schedule();
     }
+    device.lastSchedule = Date.now();
+    saveDevice(device);
     return list.length;
   } catch (e) {
     console.log("알림 예약 실패: " + e);
     return -1;
   }
+}
+
+// 알림 버튼: 공부는 "완료"·"10분 뒤", 일정은 "10분 뒤"
+function actionURL(params) {
+  return URLScheme.forRunningScript() + "?" + Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+}
+function addNotifActions(n, x) {
+  try {
+    if (x.doneId) n.addAction("완료", actionURL({ act: "done", id: x.doneId, key: x.doneKey }));
+    if (x.snooze) n.addAction("10분 뒤 다시", actionURL({ act: "snooze", t: x.title, b: x.body, id: x.doneId || "", key: x.doneKey || "" }));
+  } catch (_) {}
 }
 
 async function scheduleTimerNotification(timer, device) {
@@ -228,6 +242,34 @@ function buildWidget(data) {
   function nowMin() { return now.getHours() * 60 + now.getMinutes(); }
 }
 
+// ---------- 알림 버튼 처리 ----------
+async function handleAction(q, data, device) {
+  if (q.act === "done" && q.id && q.key) {
+    const list = data.done[q.key] || (data.done[q.key] = []);
+    if (!list.includes(q.id)) {
+      list.push(q.id);
+      const r = data.routines.find((x) => x.id === q.id);
+      const log = data.study[q.key] || (data.study[q.key] = {});
+      if (r && (log[q.id] || 0) < r.dur) { log["auto:" + q.id] = r.dur - (log[q.id] || 0); log[q.id] = r.dur; }
+      saveData(data, device);
+    }
+    return "완료로 기록했어요 👏";
+  }
+  if (q.act === "snooze") {
+    const n = new Notification();
+    n.identifier = "snooze-" + Date.now();
+    n.title = q.t || "하루";
+    n.body = (q.b || "") + " (10분 미룸)";
+    n.sound = "default";
+    n.setTriggerDate(new Date(Date.now() + 10 * 60000));
+    n.openURL = URLScheme.forRunningScript();
+    addNotifActions(n, { title: q.t, body: q.b, doneId: q.id || null, doneKey: q.key || null, snooze: true });
+    await n.schedule();
+    return "10분 뒤에 다시 알려줄게요";
+  }
+  return null;
+}
+
 // ---------- 자동 업데이트 ----------
 const UPDATE_URL = "https://raw.githubusercontent.com/leesw491423-ui/haru/main/haru.js";
 function newerThan(a, b) {
@@ -235,7 +277,7 @@ function newerThan(a, b) {
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x > y; }
   return false;
 }
-async function checkUpdate(manual) {
+async function checkUpdate(manual, silent) {
   const say = async (title, msg) => {
     if (!manual) return;
     const a = new Alert(); a.title = title; a.message = msg || ""; a.addAction("확인"); await a.present();
@@ -251,6 +293,7 @@ async function checkUpdate(manual) {
     if (!newerThan(m[1], VERSION)) { await say("최신 버전이에요", `v${VERSION}`); return false; }
     const fm = FileManager.iCloud().fileExists(module.filename) ? FileManager.iCloud() : FileManager.local();
     fm.writeString(module.filename, code);
+    if (silent) return m[1]; // 다음에 열 때 적용
     const n = new Notification();
     n.title = `${APP} v${m[1]}로 업데이트했어요`;
     n.body = "새 버전으로 다시 열어요.";
@@ -265,9 +308,9 @@ async function checkUpdate(manual) {
 }
 
 // ---------- 화면 ----------
-function buildHTML(data, device, open) {
+function buildHTML(data, device, open, toastMsg) {
   const boot = {
-    data, device, open: open || "today", version: VERSION, usingCloud,
+    data, device, open: open || "today", version: VERSION, usingCloud, toast: toastMsg || null,
     backups: listBackups(),
   };
   const json = JSON.stringify(boot).replace(/</g, "\\u003c");
@@ -287,24 +330,42 @@ async function confirm(title, msg, ok = "확인") {
 }
 
 // ---------- 실행 ----------
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
 async function main() {
   const device = loadDevice();
   let data = await loadData();
+  const q = args.queryParameters || {};
 
+  // 위젯: 그리고 나서, 12시간 넘게 알림 예약이 안 됐으면 다시 예약 시도
   if (config.runsInWidget) {
     Script.setWidget(buildWidget(data));
+    if (!device.lastSchedule || Date.now() - device.lastSchedule > 12 * 3600000) {
+      try { await rescheduleNotifications(data, device); } catch (_) {}
+    }
     Script.complete();
     return;
   }
-  if (config.runsInNotification || config.runsInAccessoryWidget) { Script.complete(); return; }
 
-  if (await checkUpdate(false)) return;
+  // 단축어에서 '실행 시 열기' 없이 돌리면: 화면 없이 알림만 다시 예약
+  if (q.bg || config.runsInApp === false) {
+    const n = await rescheduleNotifications(data, device);
+    Script.setShortcutOutput(n >= 0 ? `하루 알림 ${n}개 예약` : "하루 알림 예약 실패");
+    Script.complete();
+    return;
+  }
+
+  let toastMsg = null;
+  if (q.act) toastMsg = await handleAction(q, data, device);
 
   // v1 데이터였다면 v2로 저장
   if (!fmC.fileExists(DATA_PATH) || (await readCloud(DATA_PATH)).indexOf('"schema":2') < 0) saveData(data, device);
-  await rescheduleNotifications(data, device);
+  let base = clone(data);
+  // 알림 예약은 한 번에 하나씩 (겹치면 중복 예약될 수 있음)
+  let chain = Promise.resolve();
+  const resched = () => (chain = chain.then(() => rescheduleNotifications(data, device)).catch(() => {}));
 
-  const open = (args.queryParameters && args.queryParameters.open) || "today";
+  const open = q.open || (q.act === "done" ? "study" : "today");
   const wv = new WebView();
   // 화면 버튼 → haru://동작 주소 → 여기서 가로채 차례대로 처리
   let resolver = null;
@@ -320,10 +381,33 @@ async function main() {
   };
   const nextAction = () => queue.length ? Promise.resolve(queue.shift()) : new Promise((res) => (resolver = res));
   const pull = async (expr) => JSON.parse(await wv.evaluateJavaScript(`JSON.stringify(${expr})`));
-  const reload = async (openTab) => wv.loadHTML(buildHTML(data, device, openTab));
+  const run = async (code) => { try { await wv.evaluateJavaScript(`(function(){ ${code} })(); 0`); } catch (_) {} };
+  const reload = async (openTab) => { await wv.loadHTML(buildHTML(data, device, openTab)); };
 
-  await wv.loadHTML(buildHTML(data, device, open));
+  // 화면 이 기기 변경 + 다른 기기 변경을 합쳐서 저장
+  async function mergeSave() {
+    const incoming = C.normalize(await pull("window.HARU.data"));
+    const remote = await loadData();
+    const merged = C.normalize(C.merge3(base, incoming, remote));
+    const changedByOther = JSON.stringify(merged) !== JSON.stringify({ ...incoming, meta: merged.meta });
+    data = merged;
+    saveData(data, device);
+    base = clone(data);
+    if (changedByOther) await run(`window.HARU.receive(${JSON.stringify(data).replace(/</g, "\\u003c")})`);
+  }
+
+  await wv.loadHTML(buildHTML(data, device, open, toastMsg));
   const closed = wv.present(true).then(() => null);
+
+  // 화면을 먼저 띄우고 나서 알림 예약·업데이트 확인 (실행이 빨라짐)
+  (async () => {
+    await resched();
+    if (!device.lastUpdateCheck || Date.now() - device.lastUpdateCheck > 6 * 3600000) {
+      device.lastUpdateCheck = Date.now(); saveDevice(device);
+      const v = await checkUpdate(false, true);
+      if (v) await run(`toast("새 버전 v${v} 받음 · 다음에 열면 적용돼요")`);
+    }
+  })();
 
   while (true) {
     const action = await Promise.race([closed, nextAction()]);
@@ -332,33 +416,26 @@ async function main() {
     const arg = rest.join(":");
     try {
       if (cmd === "save") {
-        // 화면이 바꾼 데이터를 받아 저장하고 알림 다시 예약
-        const incoming = C.normalize(await pull("window.HARU.data"));
-        incoming.meta = data.meta;
-        data = incoming;
-        saveData(data, device);
-        await rescheduleNotifications(data, device);
-        await wv.evaluateJavaScript("window.HARU.onSaved && window.HARU.onSaved()");
+        await mergeSave();
+        await resched();
       } else if (cmd === "timer") {
-        const incoming = C.normalize(await pull("window.HARU.data"));
-        incoming.meta = data.meta;
-        data = incoming;
-        saveData(data, device);
+        await mergeSave();
         await scheduleTimerNotification(data.timer, device);
-        if (!data.timer || !data.timer.running) await rescheduleNotifications(data, device);
+        if (!data.timer || !data.timer.running) await resched();
       } else if (cmd === "device") {
         Object.assign(device, await pull("window.HARU.device"));
         saveDevice(device);
-        await rescheduleNotifications(data, device);
+        await resched();
       } else if (cmd === "refresh") {
-        data = await loadData();
+        data = await loadData(); base = clone(data);
         await reload(arg || "today");
       } else if (cmd === "ping") {
         data = await loadData();
         data.meta.ping = { by: device.name, at: new Date().toISOString() };
-        saveData(data, device);
+        saveData(data, device); base = clone(data);
         await reload("settings");
       } else if (cmd === "update") {
+        device.lastUpdateCheck = Date.now(); saveDevice(device);
         if (await checkUpdate(true)) break;
       } else if (cmd === "restore") {
         const path = fmC.joinPath(backupDir, arg);
@@ -366,8 +443,8 @@ async function main() {
           const restored = C.normalize(JSON.parse(await readCloud(path)));
           fmC.writeString(fmC.joinPath(cloudDir, `before-restore-${Date.now()}.json`), JSON.stringify(data));
           data = restored;
-          saveData(data, device);
-          await rescheduleNotifications(data, device);
+          saveData(data, device); base = clone(data);
+          await resched();
           await reload("settings");
         }
       } else if (cmd === "notifycount") {

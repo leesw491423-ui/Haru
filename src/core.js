@@ -35,7 +35,7 @@ function haruCore() {
       todos: [],
       done: {},   // { "YYYY-MM-DD": [id, "skip:id", ...] }
       study: {},  // { "YYYY-MM-DD": { routineId: 분 } }
-      settings: { wrapupOn: true, wrapupTime: "22:30", goalMin: 120, focusMin: 25, breakMin: 5 },
+      settings: { wrapupOn: true, wrapupTime: "22:30", goalMin: 120, focusMin: 25, breakMin: 5, wakeTime: "07:00", sleepTime: "24:00" },
       timer: null,
       meta: { updatedAt: null, updatedBy: null, ping: null },
     };
@@ -121,6 +121,7 @@ function haruCore() {
     for (const r of data.routines) {
       if (!(r.days || []).includes(date.getDay())) continue;
       if (r.since && key < r.since) continue; // 만들기 전 날짜는 제외
+      if (isPaused(r, key)) continue;
       const sm = toMin(r.start);
       const studied = ((data.study[key] || {})[r.id]) || 0;
       list.push({
@@ -167,7 +168,11 @@ function haruCore() {
   }
 
   // 그 날의 빈 시간 찾기 (dur 분 이상, from~to 사이)
-  function freeSlots(data, date, dur, from = 9 * 60, to = 23 * 60) {
+  function freeSlots(data, date, dur, from, to) {
+    // 기상 후 1시간 ~ 취침 1시간 전 사이에서만 찾음
+    const st = data.settings || {};
+    if (from == null) from = Math.max(6 * 60, toMin(st.wakeTime || "07:00") + 60);
+    if (to == null) to = Math.min(24 * 60, toMin(st.sleepTime || "24:00") - 60);
     const busy = itemsForDate(data, date).filter((it) => !it.allDay).map((it) => [it.startMin, Math.max(it.endMin, it.startMin + 30)]).sort((a, b) => a[0] - b[0]);
     const slots = [];
     let t = from;
@@ -191,9 +196,65 @@ function haruCore() {
     return data.events.filter((e) => e.dday && e.date >= key).map((e) => ({ title: e.title, n: daysBetween(today, parseYmd(e.date)), date: e.date })).sort((a, b) => a.n - b.n);
   }
 
+
+  function isPaused(r, key) {
+    if (!r.paused) return false;
+    if (r.pausedUntil) return key <= r.pausedUntil; // 이 날까지 멈춤
+    return true;
+  }
+
+  // ----- 두 기기 동시 수정 합치기 (3-way) -----
+  // base: 이 기기가 마지막으로 읽은 데이터, local: 이 기기에서 바꾼 것, remote: 지금 파일에 있는 것
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  function mergeList(base = [], local = [], remote = []) {
+    const B = new Map(base.map((x) => [x.id, x]));
+    const L = new Map(local.map((x) => [x.id, x]));
+    const out = new Map(remote.map((x) => [x.id, x]));
+    for (const [id, l] of L) {
+      const b = B.get(id);
+      if (!b) out.set(id, l);                       // 이 기기에서 새로 추가
+      else if (!same(b, l)) out.set(id, l);         // 이 기기에서 수정
+    }
+    for (const [id] of B) if (!L.has(id)) out.delete(id); // 이 기기에서 삭제
+    // 순서: remote 순서 + 새로 생긴 것
+    const order = remote.map((x) => x.id).concat(local.map((x) => x.id)).filter((id, i, a) => a.indexOf(id) === i);
+    return order.filter((id) => out.has(id)).map((id) => out.get(id));
+  }
+  function mergeSet(base = [], local = [], remote = []) {
+    const s = new Set(remote);
+    for (const x of local) if (!base.includes(x)) s.add(x);
+    for (const x of base) if (!local.includes(x)) s.delete(x);
+    return [...s];
+  }
+  function mergeObj(base = {}, local = {}, remote = {}, deep) {
+    const out = { ...remote };
+    const keys = new Set([...Object.keys(base), ...Object.keys(local)]);
+    for (const k of keys) {
+      const b = base[k], l = local[k];
+      if (same(b, l)) continue;                     // 이 기기에서 안 바뀜 → remote 그대로
+      if (l === undefined) { delete out[k]; continue; }
+      out[k] = deep ? deep(b, l, remote[k]) : l;
+    }
+    return out;
+  }
+  function merge3(base, local, remote) {
+    if (!base) return local;
+    const out = { ...remote };
+    out.events = mergeList(base.events, local.events, remote.events);
+    out.routines = mergeList(base.routines, local.routines, remote.routines);
+    out.todos = mergeList(base.todos, local.todos, remote.todos);
+    out.done = mergeObj(base.done, local.done, remote.done, (b, l, r) => mergeSet(b || [], l || [], r || []));
+    out.study = mergeObj(base.study, local.study, remote.study, (b, l, r) => mergeObj(b || {}, l || {}, r || {}));
+    out.settings = mergeObj(base.settings, local.settings, remote.settings);
+    out.pomo = mergeObj(base.pomo || {}, local.pomo || {}, remote.pomo || {});
+    out.timer = same(base.timer, local.timer) ? remote.timer : local.timer;
+    out.meta = remote.meta || local.meta;
+    return out;
+  }
+
   return {
     DOW, CATS, ROUTINE_COLORS, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
     fmtDur, fmtHM, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
-    dayStudy, streak, freeSlots, conflicts, upcomingDdays,
+    dayStudy, streak, freeSlots, conflicts, upcomingDdays, isPaused, merge3,
   };
 }
