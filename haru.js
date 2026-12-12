@@ -1,488 +1,470 @@
 // =============================================
 // 하루 — 공부 · 일정 통합 앱 (Scriptable)
-// v0.2.1  기본 구조 + 일정 입력·보기 + 자동 업데이트
-//   - iCloud 데이터 저장 (아이폰·아이패드 동기화)
-//   - 기기별 설정 (기기 이름, 이 기기에서 알림 받기)
-//   - 메인 화면 (지금 / 다음 / 오늘 일정)
+// v0.3.0
+// 이 파일은 자동 업데이트돼요. 직접 고치지 마세요.
+// 소스: github.com/leesw491423-ui/haru (src/)
 // =============================================
 
 const APP = "하루";
-const VERSION = "0.2.1";
+const VERSION = "0.3.0";
+
+// 공용 로직: Scriptable(알림·위젯)과 화면(웹뷰) 양쪽에서 같은 코드를 씀
+function haruCore() {
+  const DOW = ["일", "월", "화", "수", "목", "금", "토"];
+  const CATS = {
+    work: { name: "업무·개인", c: "#2563eb", bg: "#e8efff" },
+    meet: { name: "약속", c: "#c2410c", bg: "#fdeee4" },
+    study: { name: "공부", c: "#059669", bg: "#e3f6ee" },
+    exam: { name: "시험·마감", c: "#b91c1c", bg: "#fde8e8" },
+  };
+  const ROUTINE_COLORS = ["#059669", "#2563eb", "#7c3aed", "#c2410c", "#0891b2", "#db2777"];
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  const toMin = (hhmm) => { if (!hhmm) return 0; const [h, m] = hhmm.split(":").map(Number); return h * 60 + (m || 0); };
+  const fromMin = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
+  const nowMin = (d = new Date()) => d.getHours() * 60 + d.getMinutes();
+  const daysBetween = (a, b) => Math.round((parseYmd(ymd(b)) - parseYmd(ymd(a))) / 86400000);
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const fmtDur = (min) => {
+    min = Math.round(min);
+    const h = Math.floor(min / 60), m = min % 60;
+    if (!h) return `${m}분`;
+    return m ? `${h}시간 ${m}분` : `${h}시간`;
+  };
+  const fmtHM = (min) => `${Math.floor(min / 60)}:${pad(Math.round(min) % 60)}`;
+  const dateLabel = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일 (${DOW[d.getDay()]})`;
+
+  function emptyData() {
+    return {
+      schema: 2,
+      events: [],
+      routines: [],
+      todos: [],
+      done: {},   // { "YYYY-MM-DD": [id, "skip:id", ...] }
+      study: {},  // { "YYYY-MM-DD": { routineId: 분 } }
+      settings: { wrapupOn: true, wrapupTime: "22:30", goalMin: 120, focusMin: 25, breakMin: 5 },
+      timer: null,
+      meta: { updatedAt: null, updatedBy: null, ping: null },
+    };
+  }
+
+  // v1 → v2 변환, 빠진 값 채우기
+  function normalize(d) {
+    const base = emptyData();
+    const out = { ...base, ...d };
+    out.settings = { ...base.settings, ...(d.settings || {}) };
+    out.meta = { ...base.meta, ...(d.meta || {}) };
+    for (const k of ["events", "routines", "todos"]) if (!Array.isArray(out[k])) out[k] = [];
+    for (const k of ["done", "study"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
+    out.events = out.events.map((e) => {
+      const x = { cat: "work", allDay: false, skip: [], place: "", memo: "", dday: false, ...e };
+      if (!Array.isArray(x.alerts)) x.alerts = e.alertMin != null && e.alertMin >= 0 ? [e.alertMin] : [];
+      delete x.alertMin;
+      x.repeat = { type: "none", days: [], until: "", ...(e.repeat || {}) };
+      return x;
+    });
+    out.routines = out.routines.map((r, i) => ({ dur: 30, alertMin: 5, color: ROUTINE_COLORS[i % ROUTINE_COLORS.length], days: [0, 1, 2, 3, 4, 5, 6], ...r }));
+    out.schema = 2;
+    return out;
+  }
+
+  // 이 일정이 그 날짜에 있는지
+  function occursOn(e, date) {
+    const key = ymd(date);
+    if (!e.date) return false;
+    if ((e.skip || []).includes(key)) return false;
+    const r = e.repeat || { type: "none" };
+    if (r.type === "none") {
+      if (e.endDate && e.endDate > e.date) return key >= e.date && key <= e.endDate;
+      return e.date === key;
+    }
+    if (key < e.date) return false;
+    if (r.until && key > r.until) return false;
+    const start = parseYmd(e.date);
+    if (r.type === "daily") return true;
+    if (r.type === "weekly") return (r.days || []).includes(date.getDay());
+    if (r.type === "biweekly") {
+      const weeks = Math.floor(daysBetween(addDays(start, -start.getDay()), addDays(date, -date.getDay())) / 7);
+      return weeks % 2 === 0 && (r.days && r.days.length ? r.days : [start.getDay()]).includes(date.getDay());
+    }
+    if (r.type === "monthly") return date.getDate() === start.getDate();
+    return false;
+  }
+
+  function repeatLabel(e) {
+    const r = e.repeat || { type: "none" };
+    const d = (r.days || []).slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+    const dayStr = (arr) => {
+      const s = arr.slice().sort().join();
+      if (arr.length === 7) return "매일";
+      if (s === "1,2,3,4,5") return "평일";
+      if (s === "0,6") return "주말";
+      return arr.map((i) => DOW[i]).join("·");
+    };
+    let t = "";
+    if (r.type === "daily") t = "매일";
+    if (r.type === "weekly") t = d.length === 7 ? "매일" : (["평일", "주말"].includes(dayStr(d)) ? dayStr(d) : "매주 " + dayStr(d));
+    if (r.type === "biweekly") t = "격주 " + dayStr(d.length ? d : [parseYmd(e.date).getDay()]);
+    if (r.type === "monthly") t = `매월 ${parseYmd(e.date).getDate()}일`;
+    if (t && r.until) t += ` (~${r.until.slice(5).replace("-", "/")})`;
+    return t;
+  }
+
+  // 그 날의 일정 + 공부 루틴 (시간순)
+  function itemsForDate(data, date) {
+    const key = ymd(date);
+    const done = data.done[key] || [];
+    const list = [];
+    for (const e of data.events) {
+      if (!occursOn(e, date)) continue;
+      const cat = CATS[e.cat] || CATS.work;
+      list.push({
+        id: e.id, kind: "event", title: e.title, cat: e.cat, c: cat.c, bg: cat.bg, tag: cat.name,
+        allDay: !!e.allDay, start: e.allDay ? "" : e.start, end: e.allDay ? "" : (e.end || ""),
+        startMin: e.allDay ? -1 : toMin(e.start), endMin: e.allDay ? -1 : toMin(e.end || e.start) + (e.end ? 0 : 0),
+        rep: repeatLabel(e), place: e.place || "", done: done.includes(e.id), src: e,
+      });
+    }
+    for (const r of data.routines) {
+      if (!(r.days || []).includes(date.getDay())) continue;
+      if (r.since && key < r.since) continue; // 만들기 전 날짜는 제외
+      const sm = toMin(r.start);
+      const studied = ((data.study[key] || {})[r.id]) || 0;
+      list.push({
+        id: r.id, kind: "study", title: r.subject, c: r.color || "#059669", bg: "#e3f6ee", tag: "공부",
+        allDay: false, start: r.start, end: fromMin(sm + r.dur), startMin: sm, endMin: sm + r.dur,
+        dur: r.dur, studied, done: done.includes(r.id), skipped: done.includes("skip:" + r.id), src: r,
+      });
+    }
+    return list.sort((a, b) => a.startMin - b.startMin);
+  }
+
+  function nowAndNext(items, d = new Date()) {
+    const n = nowMin(d);
+    const timed = items.filter((it) => !it.allDay && !it.done && !it.skipped);
+    const current = timed.find((it) => it.startMin <= n && n < Math.max(it.endMin, it.startMin + 1));
+    const next = timed.find((it) => it.startMin > n);
+    return { current, next };
+  }
+
+  // 그날 공부 결과
+  function dayStudy(data, date) {
+    const items = itemsForDate(data, date).filter((it) => it.kind === "study");
+    const key = ymd(date);
+    const logs = data.study[key] || {};
+    const minutes = Object.entries(logs).filter(([k]) => !k.startsWith("auto:")).reduce((a, [, v]) => a + v, 0);
+    const doneCount = items.filter((it) => it.done).length;
+    const skipCount = items.filter((it) => it.skipped).length;
+    return { total: items.length, doneCount, skipCount, minutes, items };
+  }
+
+  // 연속 달성: 공부 루틴이 있는 날에 전부 완료(건너뛰기 제외)하면 성공. 루틴 없는 날은 건너뜀
+  function streak(data, today = new Date()) {
+    let count = 0;
+    for (let i = 0; i < 400; i++) {
+      const d = addDays(today, -i);
+      const s = dayStudy(data, d);
+      const need = s.total - s.skipCount;
+      if (s.total === 0 || need <= 0) continue;
+      if (s.doneCount >= need) count++;
+      else if (i === 0) continue; // 오늘은 아직 진행 중이면 끊지 않음
+      else break;
+    }
+    return count;
+  }
+
+  // 그 날의 빈 시간 찾기 (dur 분 이상, from~to 사이)
+  function freeSlots(data, date, dur, from = 9 * 60, to = 23 * 60) {
+    const busy = itemsForDate(data, date).filter((it) => !it.allDay).map((it) => [it.startMin, Math.max(it.endMin, it.startMin + 30)]).sort((a, b) => a[0] - b[0]);
+    const slots = [];
+    let t = from;
+    if (ymd(date) === ymd(new Date())) t = Math.max(t, Math.ceil((nowMin() + 10) / 10) * 10);
+    for (const [s, e] of busy) {
+      if (s - t >= dur) slots.push([t, s]);
+      t = Math.max(t, e);
+    }
+    if (to - t >= dur) slots.push([t, to]);
+    return slots;
+  }
+
+  function conflicts(data, ev, date) {
+    if (ev.allDay || !ev.start) return [];
+    const s = toMin(ev.start), e = ev.end ? toMin(ev.end) : s + 30;
+    return itemsForDate(data, date).filter((it) => it.id !== ev.id && !it.allDay && it.startMin < e && s < Math.max(it.endMin, it.startMin + 30));
+  }
+
+  function upcomingDdays(data, today = new Date()) {
+    const key = ymd(today);
+    return data.events.filter((e) => e.dday && e.date >= key).map((e) => ({ title: e.title, n: daysBetween(today, parseYmd(e.date)), date: e.date })).sort((a, b) => a.n - b.n);
+  }
+
+  return {
+    DOW, CATS, ROUTINE_COLORS, pad, ymd, parseYmd, addDays, toMin, fromMin, nowMin, daysBetween, newId,
+    fmtDur, fmtHM, dateLabel, emptyData, normalize, occursOn, repeatLabel, itemsForDate, nowAndNext,
+    dayStudy, streak, freeSlots, conflicts, upcomingDdays,
+  };
+}
+
+
+const PAGE_CSS = ":root{--bg:#f4f5f8;--card:#fff;--text:#16181d;--sub:#5b6170;--line:#eef0f3;--btn:#eef0f3;--blue:#2563eb;--green:#059669;--orange:#c2410c;--red:#b91c1c;--chip:#e5e7eb}\n@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#1a1d24;--text:#f1f3f7;--sub:#9aa1ad;--line:#2a2e37;--btn:#252a33;--chip:#2a2e37}}\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}\nhtml,body{margin:0;background:var(--bg);color:var(--text);font:16px -apple-system,system-ui,\"Apple SD Gothic Neo\",sans-serif}\nbutton,input,select,textarea{font:inherit;color:inherit}\nbutton{cursor:pointer}\n#app{max-width:720px;margin:0 auto;padding:calc(56px + env(safe-area-inset-top)) 16px calc(100px + env(safe-area-inset-bottom))}\nh1{font-size:28px;font-weight:800;margin:2px 0 0}\nh2{font-size:17px;margin:0}\n.col{display:flex;flex-direction:column;gap:12px}\n.row{display:flex;align-items:center;gap:10px}\n.between{display:flex;justify-content:space-between;align-items:center;gap:10px}\n.sub{color:var(--sub);font-size:13px}\n.card{background:var(--card);border-radius:18px;padding:14px}\n.list{background:var(--card);border-radius:18px;padding:2px 14px}\n.item{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line);min-height:48px}\n.item:last-child{border-bottom:none}\n.item.past{opacity:.5}\n.item .t{width:46px;font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums;flex:none}\n.item .bar{width:4px;height:26px;border-radius:2px;flex:none}\n.item .title{flex:1;min-width:0;font-size:15px;overflow:hidden;text-overflow:ellipsis}\n.item.done .title{text-decoration:line-through;color:var(--sub)}\n.tag{font-size:11px;font-weight:700;padding:3px 7px;border-radius:6px;flex:none}\n.mini{font-size:12px;color:var(--sub)}\n.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\n.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}\n.now{background:var(--blue);color:#fff}\n.now .sub{color:rgba(255,255,255,.85)}\n.big{font-size:18px;font-weight:800;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.prog{height:6px;border-radius:3px;background:var(--line);margin-top:10px;overflow:hidden}\n.prog>div{height:100%;border-radius:3px}\n.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;background:#fff4e6;color:#b45309}\n.chips{display:flex;gap:6px;flex-wrap:wrap}\n.chip{border:none;border-radius:999px;padding:8px 13px;font-size:14px;background:var(--btn)}\n.chip.on{background:var(--text);color:var(--bg);font-weight:700}\n.chip.blue.on{background:var(--blue);color:#fff}\n.btn{border:none;border-radius:12px;padding:11px 14px;font-size:15px;font-weight:700;background:var(--btn)}\n.btn.primary{background:var(--blue);color:#fff}\n.btn.green{background:var(--green);color:#fff}\n.btn.danger{color:#dc2626}\n.btn.danger.confirm{background:#dc2626;color:#fff}\n.btn.full{width:100%}\n.icon{width:44px;height:44px;border:none;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;background:var(--btn)}\n.check{width:30px;height:30px;border-radius:50%;border:2px solid var(--chip);background:transparent;flex:none;display:flex;align-items:center;justify-content:center;padding:0}\n.check.on{background:var(--green);border-color:var(--green);color:#fff}\n.field{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);min-height:48px}\n.field:last-child{border-bottom:none}\n.field>span:first-child{flex:none}\n.field input,.field select{border:none;background:var(--btn);border-radius:10px;padding:8px 10px;font-size:16px;max-width:62%;text-align:right;-webkit-appearance:none}\n.field input[type=text]{text-align:left;flex:1;max-width:none}\n.input{width:100%;border:2px solid var(--chip);background:var(--card);border-radius:12px;padding:11px 12px;font-size:16px}\n.input:focus{border-color:var(--blue);outline:none}\ntextarea.input{min-height:64px;resize:vertical}\n.switch{position:relative;width:50px;height:30px;flex:none}\n.switch input{opacity:0;position:absolute;inset:0;margin:0;z-index:1}\n.switch span{position:absolute;inset:0;border-radius:15px;background:var(--chip);transition:.2s}\n.switch span::after{content:\"\";position:absolute;left:3px;top:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:.2s}\n.switch input:checked+span{background:var(--green)}\n.switch input:checked+span::after{left:23px}\n.warn{background:#fff4e6;color:#92400e;border-radius:14px;padding:11px 14px;font-size:14px;line-height:1.5}\n.hint{background:#e8efff;color:#1e40af;border-radius:14px;padding:10px 14px;font-size:13px;line-height:1.5}\n.top{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:44px}\n.link{background:none;border:none;color:var(--blue);font-size:16px;padding:8px 0}\n.link.b{font-weight:800}\n.nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom);z-index:5}\n.nav button{border:none;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:var(--sub);padding:9px 0 8px}\n.nav button.on{color:var(--blue);font-weight:700}\n.fab{position:fixed;right:18px;bottom:calc(80px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;border:none;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(37,99,235,.35);z-index:6}\n.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center}\n.cal .h{font-size:12px;color:var(--sub);padding-bottom:6px}\n.cal button{border:none;background:none;height:46px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 0 0}\n.cal .n{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px}\n.cal .sel .n{background:var(--text);color:var(--bg);font-weight:800}\n.cal .today .n{background:#e8efff;color:var(--blue);font-weight:800}\n.cal .dots{display:flex;gap:2px;height:5px}\n.cal .dots i{width:5px;height:5px;border-radius:50%}\n.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;text-align:center}\n.week .b{width:34px;height:34px;margin:0 auto 6px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;background:var(--line)}\n.bars{display:flex;align-items:flex-end;gap:8px;height:150px;border-bottom:1px solid var(--line);margin-top:14px}\n.bars>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;font-size:11px;color:var(--sub)}\n.bars i{display:block;width:100%;border-radius:6px 6px 0 0;min-height:2px}\n.timer{position:fixed;inset:0;background:#064e3b;color:#fff;z-index:20;overflow:auto;padding:calc(48px + env(safe-area-inset-top)) 18px 30px}\n.timer .inner{max-width:480px;margin:0 auto;display:flex;flex-direction:column;align-items:center;gap:18px}\n.ring{width:260px;height:260px;border-radius:50%;display:flex;align-items:center;justify-content:center}\n.ring>div{width:228px;height:228px;border-radius:50%;background:#064e3b;display:flex;flex-direction:column;align-items:center;justify-content:center}\n.clock{font-size:60px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-1px}\n.tseg{display:flex;gap:6px;background:rgba(255,255,255,.08);border-radius:12px;padding:4px}\n.tseg button{border:none;border-radius:9px;background:transparent;color:#d1fae5;padding:9px 16px;font-size:14px}\n.tseg button.on{background:#fff;color:#064e3b;font-weight:700}\n.tbtn{width:56px;height:56px;border-radius:50%;border:none;background:rgba(255,255,255,.12);color:#fff;display:flex;align-items:center;justify-content:center}\n.tmain{width:128px;height:64px;border-radius:32px;border:none;background:#34d399;color:#064e3b;font-size:18px;font-weight:800}\n.tstats{width:100%;background:rgba(255,255,255,.07);border-radius:18px;padding:14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));text-align:center}\n.tstats b{display:block;font-size:20px}\n.tstats span{font-size:12px;color:#a7f3d0}\n.night{background:#1e1b4b;color:#fff;min-height:100vh;margin:calc(-56px - env(safe-area-inset-top)) -16px 0;padding:calc(56px + env(safe-area-inset-top)) 16px 120px}\n.night .sub{color:#c7c9f0}\n.night .glass{background:rgba(255,255,255,.08);border-radius:16px;padding:12px 14px}\n.night .btn{background:rgba(255,255,255,.12);color:#e0e7ff}\n.night .btn.primary{background:#818cf8;color:#1e1b4b}\n.toast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;z-index:30;opacity:0;transition:.25s;pointer-events:none;white-space:nowrap}\n.toast.show{opacity:1}\n.empty{color:var(--sub);text-align:center;padding:18px 0;font-size:14px;line-height:1.6}\n.err{color:#dc2626;font-size:14px;min-height:18px}\n";
+const PAGE_JS = "// ===== 하루 화면 (웹뷰 안에서 실행) =====\nconst $app = document.getElementById(\"app\");\nlet data = BOOT.data;\nlet device = BOOT.device;\nconst { DOW, CATS, ROUTINE_COLORS, ymd, parseYmd, addDays, toMin, fromMin, nowMin, fmtDur, fmtHM, dateLabel, newId } = Core;\n\nwindow.HARU = { data, device, onSaved: null };\n\n// ---------- Scriptable과 통신 (차례대로 하나씩) ----------\nconst outbox = [];\nlet sending = false;\nfunction go(a) {\n  if (a === \"save\" && outbox.includes(\"save\")) return;\n  outbox.push(a);\n  if (!sending) flush();\n}\nfunction flush() {\n  if (!outbox.length) { sending = false; return; }\n  sending = true;\n  const a = outbox.shift();\n  if (window.HARU_TEST) window.HARU_TEST.push(a); else location.href = \"haru://\" + encodeURIComponent(a);\n  setTimeout(flush, 150);\n}\nfunction save(msg) { window.HARU.data = data; go(\"save\"); if (msg) toast(msg); }\nfunction saveTimer() { window.HARU.data = data; go(\"timer\"); }\nfunction saveDevice() { window.HARU.device = device; go(\"device\"); }\n\nlet toastT;\nfunction toast(msg) {\n  let el = document.getElementById(\"toast\");\n  if (!el) { el = document.createElement(\"div\"); el.id = \"toast\"; el.className = \"toast\"; document.body.appendChild(el); }\n  el.textContent = msg; el.classList.add(\"show\");\n  clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove(\"show\"), 1600);\n}\n\n// ---------- 상태 ----------\nconst TABS = [\"today\", \"calendar\", \"study\", \"report\", \"settings\"];\nconst S = {\n  tab: TABS.includes(BOOT.open) ? BOOT.open : \"today\",\n  screen: BOOT.open === \"wrapup\" ? \"wrapup\" : BOOT.open === \"timer\" ? \"timer\" : null,\n  sel: ymd(new Date()),\n  calMode: \"month\",\n  calMonth: (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); })(),\n  reportMode: \"week\",\n  edit: null, routine: null, search: \"\", timerMode: \"focus\", timerPick: null,\n  confirmDel: false, todoText: \"\", todoDue: \"\",\n};\n\n// ---------- 도우미 ----------\nconst esc = (s) => String(s ?? \"\").replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\nconst today = () => new Date();\nconst todayKey = () => ymd(new Date());\nconst I = {\n  plus: '<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.6\" stroke-linecap=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg>',\n  check: '<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m5 12 5 5 9-10\"/></svg>',\n  play: '<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M7 5v14l12-7z\"/></svg>',\n  pause: '<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M6 5h4v14H6zM14 5h4v14h-4z\"/></svg>',\n  reset: '<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\"><path d=\"M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4\"/></svg>',\n  search: '<svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-3.5-3.5\"/></svg>',\n  flame: '<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\"><path d=\"M12 3c2 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-5 3-7 1 2 2 3 3 3 0-3-1-5 0-7z\"/></svg>',\n  nav: {\n    today: '<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5\"/>',\n    calendar: '<rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"3\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/>',\n    study: '<path d=\"M3 6c3-1.5 6-1.5 9 0v14c-3-1.5-6-1.5-9 0zM21 6c-3-1.5-6-1.5-9 0v14c3-1.5 6-1.5 9 0z\"/>',\n    report: '<path d=\"M5 20V10M12 20V4M19 20v-7\"/>',\n    settings: '<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2\"/>',\n  },\n};\nconst NAV_LABEL = { today: \"오늘\", calendar: \"일정\", study: \"공부\", report: \"리포트\", settings: \"설정\" };\n\nfunction dayLog(key) { return data.study[key] || (data.study[key] = {}); }\nfunction doneList(key) { return data.done[key] || (data.done[key] = []); }\nfunction isDone(key, id) { return (data.done[key] || []).includes(id); }\nfunction nameOf(id) {\n  const r = data.routines.find((x) => x.id === id); if (r) return r.subject;\n  const e = data.events.find((x) => x.id === id); if (e) return e.title;\n  return id === \"free\" ? \"자유 공부\" : \"기타\";\n}\nfunction colorOf(id, i) {\n  const r = data.routines.find((x) => x.id === id); if (r) return r.color;\n  return ROUTINE_COLORS[i % ROUTINE_COLORS.length];\n}\nfunction daysLabel(days) {\n  const s = days.slice().sort().join();\n  if (days.length === 7) return \"매일\";\n  if (s === \"1,2,3,4,5\") return \"평일\";\n  if (s === \"0,6\") return \"주말\";\n  return days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((i) => DOW[i]).join(\"·\");\n}\nfunction untilText(min) { if (min < 60) return `${min}분 후`; const h = Math.floor(min / 60), m = min % 60; return m ? `${h}시간 ${m}분 후` : `${h}시간 후`; }\n\n// 공부 완료 토글 (기록이 없으면 계획한 시간만큼 기록)\nfunction toggleStudyDone(key, id, dur) {\n  const list = doneList(key);\n  const log = dayLog(key);\n  const i = list.indexOf(id);\n  if (i >= 0) {\n    list.splice(i, 1);\n    if (log[\"auto:\" + id]) { log[id] = Math.max(0, (log[id] || 0) - log[\"auto:\" + id]); delete log[\"auto:\" + id]; if (!log[id]) delete log[id]; }\n  } else {\n    list.push(id);\n    const sk = list.indexOf(\"skip:\" + id); if (sk >= 0) list.splice(sk, 1);\n    const have = log[id] || 0;\n    if (dur && have < dur) { log[\"auto:\" + id] = dur - have; log[id] = dur; }\n  }\n}\nfunction studyMinutes(key) {\n  const log = data.study[key] || {};\n  return Object.entries(log).filter(([k]) => !k.startsWith(\"auto:\")).reduce((a, [, v]) => a + v, 0);\n}\n\n// ---------- 공통 조각 ----------\nfunction itemRow(it, opt = {}) {\n  const n = nowMin();\n  const past = opt.isToday && !it.allDay && Math.max(it.endMin, it.startMin + 1) <= n;\n  const right = it.kind === \"study\" || it.cat === \"study\"\n    ? `<button class=\"check ${it.done ? \"on\" : \"\"}\" data-a=\"toggleDone\" data-id=\"${it.id}\" data-key=\"${opt.key}\" data-dur=\"${it.dur || 0}\" aria-label=\"완료\">${it.done ? I.check : \"\"}</button>`\n    : `<span class=\"tag\" style=\"color:${it.c};background:${it.bg}\">${esc(it.tag)}</span>`;\n  const meta = [it.rep, it.place, it.kind === \"study\" ? fmtDur(it.dur) : \"\"].filter(Boolean).join(\" · \");\n  return `<div class=\"item ${past ? \"past\" : \"\"} ${it.done ? \"done\" : \"\"}\" data-a=\"openItem\" data-id=\"${it.id}\" data-kind=\"${it.kind}\" data-key=\"${opt.key}\">\n    <div class=\"t\">${it.allDay ? \"종일\" : esc(it.start)}</div>\n    <div class=\"bar\" style=\"background:${it.c}\"></div>\n    <div class=\"title\">${esc(it.title)}${meta ? `<div class=\"mini\">${esc(meta)}</div>` : \"\"}</div>\n    ${right}\n  </div>`;\n}\n\nfunction navBar() {\n  return `<nav class=\"nav\">${TABS.map((t) => `<button class=\"${S.tab === t ? \"on\" : \"\"}\" data-a=\"tab\" data-tab=\"${t}\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\">${I.nav[t]}</svg>${NAV_LABEL[t]}</button>`).join(\"\")}</nav>`;\n}\n\n// ---------- 오늘 ----------\nfunction viewToday() {\n  const d = today(), key = ymd(d);\n  const items = Core.itemsForDate(data, d);\n  const { current, next } = Core.nowAndNext(items, d);\n  const st = Core.dayStudy(data, d);\n  const mins = studyMinutes(key);\n  const goal = data.settings.goalMin || 120;\n  const pct = Math.min(100, Math.round((mins / goal) * 100));\n  const streak = Core.streak(data, d);\n  const dd = Core.upcomingDdays(data, d)[0];\n  const n = nowMin();\n  const todos = data.todos.filter((t) => !t.done && t.due && t.due <= key);\n  const wrapSoon = n >= toMin(data.settings.wrapupTime) - 60;\n  const curPct = current ? Math.min(100, Math.round(((n - current.startMin) / Math.max(1, current.endMin - current.startMin)) * 100)) : 0;\n\n  return `<div class=\"col\">\n  <div class=\"between\" style=\"align-items:flex-end\">\n    <div><div class=\"sub\" style=\"font-size:14px\">${d.getMonth() + 1}월 ${d.getDate()}일 ${DOW[d.getDay()]}요일</div><h1>오늘</h1></div>\n    ${streak ? `<span class=\"pill\">${I.flame} 공부 ${streak}일 연속</span>` : \"\"}\n  </div>\n  <div class=\"grid2\">\n    <div class=\"card ${current ? \"now\" : \"\"}\" ${current ? `data-a=\"openItem\" data-id=\"${current.id}\" data-kind=\"${current.kind}\" data-key=\"${key}\"` : \"\"}>\n      <div class=\"sub\" style=\"font-size:12px\">지금</div>\n      ${current ? `<div class=\"big\">${esc(current.title)}</div><div class=\"sub\" style=\"font-size:12px;margin-top:4px\">${current.start} – ${current.end} · ${Math.max(0, current.endMin - n)}분 남음</div>\n      <div class=\"prog\" style=\"background:rgba(255,255,255,.3)\"><div style=\"width:${curPct}%;background:#fff\"></div></div>` : `<div class=\"big\" style=\"font-size:15px;color:var(--sub);font-weight:600\">진행 중인 일 없음</div>`}\n    </div>\n    <div class=\"card\" ${next ? `data-a=\"openItem\" data-id=\"${next.id}\" data-kind=\"${next.kind}\" data-key=\"${key}\"` : \"\"}>\n      <div class=\"sub\" style=\"font-size:12px\">다음</div>\n      ${next ? `<div class=\"big\">${esc(next.title)}</div><div class=\"sub\" style=\"font-size:12px;margin-top:4px\">${next.start} · ${untilText(next.startMin - n)}</div>` : `<div class=\"big\" style=\"font-size:15px;color:var(--sub);font-weight:600\">남은 일정 없음</div>`}\n    </div>\n  </div>\n  <div class=\"card row\" data-a=\"tab\" data-tab=\"study\">\n    <div style=\"width:54px;height:54px;border-radius:50%;flex:none;background:conic-gradient(var(--green) 0 ${pct}%, var(--line) ${pct}% 100%);display:flex;align-items:center;justify-content:center\"><div style=\"width:40px;height:40px;border-radius:50%;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800\">${pct}%</div></div>\n    <div style=\"flex:1;min-width:0\"><div style=\"font-size:15px;font-weight:700\">오늘 공부 ${fmtHM(mins)} / ${fmtHM(goal)}</div><div class=\"sub\" style=\"margin-top:3px\">완료 ${st.doneCount} · 남음 ${st.total - st.doneCount - st.skipCount} · 일정 ${items.filter((i) => i.kind === \"event\").length}개</div></div>\n    ${dd ? `<div style=\"background:#fde8e8;color:#b91c1c;border-radius:10px;padding:6px 9px;font-size:12px;font-weight:800;text-align:center;max-width:84px\">${esc(dd.title)}<br>${dd.n === 0 ? \"D-day\" : \"D-\" + dd.n}</div>` : \"\"}\n  </div>\n  ${wrapSoon ? `<button class=\"btn full\" style=\"background:#1e1b4b;color:#fff\" data-a=\"screen\" data-s=\"wrapup\">하루 마무리하기 →</button>` : \"\"}\n  ${todos.length ? `<h2>오늘까지 할 일</h2><div class=\"list\">${todos.map(todoRow).join(\"\")}</div>` : \"\"}\n  <div class=\"between\"><h2>타임라인</h2><button class=\"link\" data-a=\"tab\" data-tab=\"calendar\">달력 보기</button></div>\n  <div class=\"list\">${items.length ? items.map((it) => itemRow(it, { isToday: true, key })).join(\"\") : `<div class=\"empty\">오늘 등록된 일정이 없어요.<br>＋ 버튼으로 일정을, 공부 탭에서 루틴을 추가해 보세요.</div>`}</div>\n</div>`;\n}\n\nfunction todoRow(t) {\n  const over = t.due && t.due < todayKey() && !t.done;\n  return `<div class=\"item ${t.done ? \"done\" : \"\"}\">\n    <button class=\"check ${t.done ? \"on\" : \"\"}\" data-a=\"toggleTodo\" data-id=\"${t.id}\" aria-label=\"완료\">${t.done ? I.check : \"\"}</button>\n    <div class=\"title\">${esc(t.title)}</div>\n    ${t.due ? `<span class=\"mini\" style=\"${over ? \"color:#dc2626;font-weight:700\" : \"\"}\">${over ? \"지남 \" : \"마감 \"}${t.due.slice(5).replace(\"-\", \"/\")}</span>` : \"\"}\n    <button class=\"link\" style=\"color:var(--sub);font-size:13px\" data-a=\"delTodo\" data-id=\"${t.id}\" aria-label=\"삭제\">삭제</button>\n  </div>`;\n}\n\n// ---------- 일정 (달력) ----------\nfunction viewCalendar() {\n  const sel = parseYmd(S.sel);\n  const items = Core.itemsForDate(data, sel);\n  const todosSel = data.todos.filter((t) => t.due === S.sel);\n  const open = data.todos.filter((t) => !t.done).sort((a, b) => (a.due || \"9999\").localeCompare(b.due || \"9999\"));\n  const doneT = data.todos.filter((t) => t.done).slice(-3);\n  return `<div class=\"col\">\n  <div class=\"between\">\n    <h1>${S.calMode === \"month\" ? `${S.calMonth.getFullYear()}년 ${S.calMonth.getMonth() + 1}월` : \"이번 주\"}</h1>\n    <div class=\"row\" style=\"gap:6px\">\n      <button class=\"icon\" style=\"border-radius:12px;background:var(--card)\" data-a=\"screen\" data-s=\"search\" aria-label=\"검색\">${I.search}</button>\n      <button class=\"icon\" style=\"border-radius:12px;background:var(--card)\" data-a=\"calMove\" data-d=\"-1\" aria-label=\"이전\">‹</button>\n      <button class=\"icon\" style=\"border-radius:12px;background:var(--card)\" data-a=\"calMove\" data-d=\"1\" aria-label=\"다음\">›</button>\n    </div>\n  </div>\n  <div class=\"chips\">\n    <button class=\"chip ${S.calMode === \"week\" ? \"on\" : \"\"}\" data-a=\"calMode\" data-m=\"week\">주</button>\n    <button class=\"chip ${S.calMode === \"month\" ? \"on\" : \"\"}\" data-a=\"calMode\" data-m=\"month\">월</button>\n    <button class=\"chip\" data-a=\"calToday\">오늘로</button>\n  </div>\n  ${S.calMode === \"month\" ? monthGrid() : weekList()}\n  <div class=\"between\"><h2>${dateLabel(sel)}</h2><button class=\"link\" data-a=\"newEvent\" data-date=\"${S.sel}\">＋ 일정</button></div>\n  <div class=\"list\">${items.length || todosSel.length ? items.map((it) => itemRow(it, { isToday: S.sel === todayKey(), key: S.sel })).join(\"\") + todosSel.map(todoRow).join(\"\") : `<div class=\"empty\">이 날은 일정이 없어요.</div>`}</div>\n  <div class=\"between\"><h2>할 일</h2><span class=\"sub\">시간 없는 일 · 마감일</span></div>\n  <div class=\"card col\" style=\"gap:8px\">\n    <input class=\"input\" id=\"todoText\" placeholder=\"예: 건강검진 예약하기\" value=\"${esc(S.todoText)}\" data-in=\"todoText\">\n    <div class=\"row\"><input class=\"input\" type=\"date\" id=\"todoDue\" value=\"${esc(S.todoDue)}\" data-in=\"todoDue\" style=\"flex:1\"><button class=\"btn primary\" data-a=\"addTodo\">추가</button></div>\n  </div>\n  ${open.length || doneT.length ? `<div class=\"list\">${open.map(todoRow).join(\"\")}${doneT.map(todoRow).join(\"\")}</div>` : \"\"}\n</div>`;\n}\n\nfunction dotsFor(d) {\n  const cs = [];\n  for (const it of Core.itemsForDate(data, d)) { const c = it.kind === \"study\" ? \"#059669\" : it.c; if (!cs.includes(c)) cs.push(c); }\n  if (data.todos.some((t) => !t.done && t.due === ymd(d)) && !cs.includes(\"#b91c1c\")) cs.push(\"#b91c1c\");\n  return cs.slice(0, 3);\n}\n\nfunction monthGrid() {\n  const m = S.calMonth;\n  const first = new Date(m.getFullYear(), m.getMonth(), 1);\n  const days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();\n  const cells = [];\n  for (let i = 0; i < first.getDay(); i++) cells.push(`<div></div>`);\n  for (let d = 1; d <= days; d++) {\n    const dt = new Date(m.getFullYear(), m.getMonth(), d);\n    const key = ymd(dt);\n    const dow = dt.getDay();\n    const color = dow === 0 ? \"#dc2626\" : dow === 6 ? \"#2563eb\" : \"inherit\";\n    cells.push(`<button class=\"${key === S.sel ? \"sel\" : key === todayKey() ? \"today\" : \"\"}\" data-a=\"pickDay\" data-key=\"${key}\"><span class=\"n\" style=\"${key === S.sel || key === todayKey() ? \"\" : `color:${color}`}\">${d}</span><span class=\"dots\">${dotsFor(dt).map((c) => `<i style=\"background:${c}\"></i>`).join(\"\")}</span></button>`);\n  }\n  return `<div class=\"card\" style=\"padding:10px 8px\"><div class=\"cal\">${DOW.map((x, i) => `<div class=\"h\" style=\"${i === 0 ? \"color:#dc2626\" : i === 6 ? \"color:#2563eb\" : \"\"}\">${x}</div>`).join(\"\")}${cells.join(\"\")}</div></div>`;\n}\n\nfunction weekList() {\n  const sel = parseYmd(S.sel);\n  const mon = addDays(sel, -((sel.getDay() + 6) % 7));\n  let html = \"\";\n  for (let i = 0; i < 7; i++) {\n    const d = addDays(mon, i), key = ymd(d);\n    const items = Core.itemsForDate(data, d);\n    html += `<div class=\"card\" style=\"padding:10px 14px;${key === S.sel ? \"outline:2px solid var(--blue)\" : \"\"}\" data-a=\"pickDay\" data-key=\"${key}\">\n      <div class=\"between\"><b style=\"${key === todayKey() ? \"color:var(--blue)\" : \"\"}\">${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}${key === todayKey() ? \" · 오늘\" : \"\"}</b><span class=\"sub\">${items.length}개</span></div>\n      ${items.slice(0, 4).map((it) => `<div class=\"row\" style=\"gap:8px;margin-top:6px;font-size:14px\"><span style=\"width:4px;height:16px;border-radius:2px;background:${it.c}\"></span><span class=\"sub\" style=\"width:40px\">${it.allDay ? \"종일\" : it.start}</span><span style=\"overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">${esc(it.title)}</span></div>`).join(\"\")}\n      ${items.length > 4 ? `<div class=\"mini\" style=\"margin-top:4px\">외 ${items.length - 4}개</div>` : \"\"}\n    </div>`;\n  }\n  return `<div class=\"col\" style=\"gap:8px\">${html}</div>`;\n}\n\n// ---------- 공부 ----------\nfunction viewStudy() {\n  const d = today(), key = ymd(d);\n  const mon = addDays(d, -((d.getDay() + 6) % 7));\n  const week = [];\n  for (let i = 0; i < 7; i++) {\n    const dt = addDays(mon, i), k = ymd(dt);\n    const s = Core.dayStudy(data, dt);\n    const need = s.total - s.skipCount;\n    let mark = \"\", bg = \"var(--line)\", fg = \"var(--sub)\";\n    if (s.total === 0) mark = \"–\";\n    else if (s.doneCount >= need && need > 0) { mark = \"✓\"; bg = \"var(--green)\"; fg = \"#fff\"; }\n    else if (s.doneCount > 0) { mark = \"½\"; bg = \"#a7e3cb\"; fg = \"#065f46\"; }\n    week.push(`<div><div class=\"b\" style=\"background:${bg};color:${fg};${k === key ? \"outline:2px solid var(--green)\" : \"\"}\">${mark}</div><div class=\"mini\">${DOW[dt.getDay()]}</div></div>`);\n  }\n  const st = Core.dayStudy(data, d);\n  const n = nowMin();\n  const missed = st.items.filter((it) => !it.done && !it.skipped && it.endMin <= n);\n  let suggest = \"\";\n  if (missed.length) {\n    const it = missed[0];\n    const tmr = addDays(d, 1);\n    const slot = Core.freeSlots(data, tmr, it.dur)[0];\n    if (slot) suggest = `<div class=\"warn\"><b>빈 시간 제안</b> · 오늘 「${esc(it.title)}」를 못 했어요. 내일 ${fromMin(slot[0])}–${fromMin(slot[0] + it.dur)}이 비어 있어요.\n      <div class=\"row\" style=\"margin-top:8px\"><button class=\"btn\" style=\"background:#f59e0b;color:#fff;padding:8px 12px;font-size:14px\" data-a=\"moveStudy\" data-id=\"${it.id}\" data-start=\"${slot[0]}\">내일로 넣기</button><button class=\"btn\" style=\"background:#fdecc8;color:#92400e;padding:8px 12px;font-size:14px\" data-a=\"skipStudy\" data-id=\"${it.id}\">건너뛰기</button></div></div>`;\n  }\n  const streak = Core.streak(data, d);\n  const rows = st.items.map((it) => {\n    const pct = Math.min(100, Math.round((it.studied / Math.max(1, it.dur)) * 100));\n    const status = it.done ? \"완료\" : it.skipped ? \"건너뜀\" : it.studied ? `${it.studied}분째` : it.endMin <= n ? \"놓침\" : \"\";\n    return `<div class=\"card row\" style=\"padding:12px 14px\">\n      <div style=\"width:44px;height:44px;border-radius:14px;background:${it.c}22;color:${it.c};display:flex;align-items:center;justify-content:center;font-weight:800;flex:none\">${esc(it.title.slice(0, 1))}</div>\n      <div style=\"flex:1;min-width:0\" data-a=\"editRoutine\" data-id=\"${it.id}\">\n        <div style=\"font-size:16px;font-weight:700;${it.done ? \"text-decoration:line-through;color:var(--sub)\" : \"\"}\">${esc(it.title)}</div>\n        <div class=\"mini\">${daysLabel(it.src.days)} ${it.start} · ${fmtDur(it.dur)}${status ? \" · \" + status : \"\"}</div>\n        <div class=\"prog\" style=\"height:5px;margin-top:7px\"><div style=\"width:${it.done ? 100 : pct}%;background:${it.c}\"></div></div>\n      </div>\n      ${it.done ? `<button class=\"check on\" style=\"width:44px;height:44px\" data-a=\"toggleDone\" data-id=\"${it.id}\" data-key=\"${key}\" data-dur=\"${it.dur}\" aria-label=\"완료 취소\">${I.check}</button>`\n        : `<button class=\"icon\" style=\"background:#e3f6ee;color:#059669\" data-a=\"startTimer\" data-id=\"${it.id}\" aria-label=\"타이머\">${I.play}</button>\n           <button class=\"check\" style=\"width:44px;height:44px\" data-a=\"toggleDone\" data-id=\"${it.id}\" data-key=\"${key}\" data-dur=\"${it.dur}\" aria-label=\"완료\"></button>`}\n    </div>`;\n  }).join(\"\");\n  const others = data.routines.filter((r) => !(r.days || []).includes(d.getDay()));\n  return `<div class=\"col\">\n  <div class=\"between\"><h1>공부</h1><button class=\"btn green\" data-a=\"newRoutine\">＋ 루틴</button></div>\n  <div class=\"card\">\n    <div class=\"between\"><b>이번 주 달성</b><span class=\"sub\">${streak ? `${streak}일 연속` : \"오늘부터 시작!\"}</span></div>\n    <div class=\"week\" style=\"margin-top:12px\">${week.join(\"\")}</div>\n  </div>\n  ${suggest}\n  <div class=\"between\"><h2>오늘 루틴</h2><span class=\"sub\">${st.doneCount} / ${st.total} 완료 · ${fmtHM(studyMinutes(key))}</span></div>\n  ${rows || `<div class=\"card empty\">오늘은 공부 루틴이 없어요.<br>＋ 루틴으로 과목·요일·시간을 등록하면 매일 자동으로 나와요.</div>`}\n  <button class=\"btn full\" style=\"background:#064e3b;color:#fff\" data-a=\"startTimer\" data-id=\"\">자유 공부 타이머</button>\n  ${others.length ? `<h2>다른 날 루틴</h2><div class=\"list\">${others.map((r) => `<div class=\"item\" data-a=\"editRoutine\" data-id=\"${r.id}\"><div class=\"bar\" style=\"background:${r.color}\"></div><div class=\"title\">${esc(r.subject)}<div class=\"mini\">${daysLabel(r.days)} ${r.start} · ${fmtDur(r.dur)}</div></div><span class=\"mini\">수정</span></div>`).join(\"\")}</div>` : \"\"}\n</div>`;\n}\n\n// ---------- 공부 루틴 편집 ----------\nfunction viewRoutine() {\n  const r = S.routine;\n  const durs = [10, 15, 20, 25, 30, 40, 45, 50, 60, 90, 120, 180];\n  const alerts = [[-1, \"알림 없음\"], [0, \"정시\"], [5, \"5분 전\"], [10, \"10분 전\"], [15, \"15분 전\"], [30, \"30분 전\"]];\n  return `<div class=\"col\">\n  <div class=\"top\"><button class=\"link\" data-a=\"closeScreen\">취소</button><h2>${r.id ? \"루틴 수정\" : \"새 공부 루틴\"}</h2><button class=\"link b\" data-a=\"saveRoutine\">저장</button></div>\n  <input class=\"input\" id=\"rSubject\" placeholder=\"과목 (예: 영어 단어)\" value=\"${esc(r.subject)}\" data-in=\"r.subject\">\n  <div class=\"card col\" style=\"gap:10px\">\n    <div class=\"sub\">요일</div>\n    <div class=\"chips\">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<button class=\"chip blue ${r.days.includes(i) ? \"on\" : \"\"}\" data-a=\"rDay\" data-d=\"${i}\" style=\"flex:1;min-width:40px\">${DOW[i]}</button>`).join(\"\")}</div>\n    <div class=\"chips\"><button class=\"chip\" data-a=\"rDays\" data-set=\"1,2,3,4,5\">평일</button><button class=\"chip\" data-a=\"rDays\" data-set=\"0,6\">주말</button><button class=\"chip\" data-a=\"rDays\" data-set=\"0,1,2,3,4,5,6\">매일</button></div>\n  </div>\n  <div class=\"list\">\n    <label class=\"field\"><span>시작</span><input type=\"time\" value=\"${r.start}\" data-in=\"r.start\"></label>\n    <label class=\"field\"><span>공부 시간</span><select data-in=\"r.dur\">${durs.map((m) => `<option value=\"${m}\" ${m === r.dur ? \"selected\" : \"\"}>${fmtDur(m)}</option>`).join(\"\")}</select></label>\n    <label class=\"field\"><span>알림</span><select data-in=\"r.alertMin\">${alerts.map(([v, t]) => `<option value=\"${v}\" ${v === r.alertMin ? \"selected\" : \"\"}>${t}</option>`).join(\"\")}</select></label>\n  </div>\n  <div class=\"card\"><div class=\"sub\" style=\"margin-bottom:10px\">색</div><div class=\"chips\">${ROUTINE_COLORS.map((c) => `<button data-a=\"rColor\" data-c=\"${c}\" aria-label=\"색\" style=\"width:40px;height:40px;border-radius:50%;border:${r.color === c ? \"3px solid var(--text)\" : \"none\"};background:${c}\"></button>`).join(\"\")}</div></div>\n  <div class=\"err\" id=\"err\"></div>\n  ${r.id ? `<button class=\"btn full danger ${S.confirmDel ? \"confirm\" : \"\"}\" data-a=\"delRoutine\">${S.confirmDel ? \"한 번 더 누르면 삭제돼요\" : \"루틴 삭제\"}</button>` : \"\"}\n</div>`;\n}\n\n// ---------- 일정 추가·수정 ----------\nconst ALERT_CHOICES = [[0, \"정시\"], [5, \"5분 전\"], [10, \"10분 전\"], [30, \"30분 전\"], [60, \"1시간 전\"], [1440, \"1일 전\"]];\nfunction viewEditor() {\n  const { ev, occDate } = S.edit;\n  const r = ev.repeat;\n  const isRepeat = r.type !== \"none\";\n  return `<div class=\"col\">\n  <div class=\"top\"><button class=\"link\" data-a=\"closeScreen\">취소</button><h2>${ev.id ? \"일정 수정\" : \"새 일정\"}</h2><button class=\"link b\" data-a=\"saveEvent\">저장</button></div>\n  ${ev.id ? \"\" : `<div class=\"col\" style=\"gap:6px\"><div class=\"sub\">빠른 추가</div><div class=\"row\"><input class=\"input\" id=\"quick\" placeholder=\"예: 내일 3시 치과 30분 전 알림\" data-in=\"quick\" style=\"flex:1\"><button class=\"btn primary\" data-a=\"quickFill\">채우기</button></div><div class=\"mini\" id=\"quickOut\"></div></div>`}\n  <div class=\"chips\">${Object.entries(CATS).map(([k, c]) => `<button class=\"chip\" data-a=\"evCat\" data-cat=\"${k}\" style=\"${ev.cat === k ? `background:${c.c};color:#fff;font-weight:700` : `background:${c.bg};color:${c.c}`}\">${c.name}</button>`).join(\"\")}</div>\n  <div class=\"list\">\n    <label class=\"field\"><span>제목</span><input type=\"text\" id=\"evTitle\" value=\"${esc(ev.title)}\" placeholder=\"예: 병원 예약\" data-in=\"ev.title\"></label>\n    <div class=\"field\"><span>하루 종일</span><label class=\"switch\"><input type=\"checkbox\" ${ev.allDay ? \"checked\" : \"\"} data-in=\"ev.allDay\"><span></span></label></div>\n    <label class=\"field\"><span>${isRepeat ? \"시작일\" : \"날짜\"}</span><input type=\"date\" value=\"${ev.date}\" data-in=\"ev.date\"></label>\n    ${ev.allDay && !isRepeat ? `<label class=\"field\"><span>끝나는 날 (여러 날)</span><input type=\"date\" value=\"${ev.endDate || \"\"}\" data-in=\"ev.endDate\"></label>` : \"\"}\n    ${ev.allDay ? \"\" : `<label class=\"field\"><span>시작</span><input type=\"time\" value=\"${ev.start}\" data-in=\"ev.start\"></label><label class=\"field\"><span>종료 (선택)</span><input type=\"time\" value=\"${ev.end || \"\"}\" data-in=\"ev.end\"></label>`}\n    <label class=\"field\"><span>장소</span><input type=\"text\" value=\"${esc(ev.place)}\" placeholder=\"선택\" data-in=\"ev.place\"></label>\n  </div>\n  <div id=\"conflict\">${conflictHtml()}</div>\n  <div class=\"card col\" style=\"gap:10px\">\n    <div class=\"sub\">반복</div>\n    <div class=\"chips\">${[[\"none\", \"안 함\"], [\"daily\", \"매일\"], [\"weekly\", \"요일\"], [\"biweekly\", \"격주\"], [\"monthly\", \"매월\"]].map(([v, t]) => `<button class=\"chip ${r.type === v ? \"on\" : \"\"}\" data-a=\"evRepeat\" data-v=\"${v}\">${t}</button>`).join(\"\")}</div>\n    ${r.type === \"weekly\" || r.type === \"biweekly\" ? `<div class=\"chips\">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<button class=\"chip blue ${r.days.includes(i) ? \"on\" : \"\"}\" data-a=\"evDay\" data-d=\"${i}\" style=\"flex:1;min-width:40px\">${DOW[i]}</button>`).join(\"\")}</div>` : \"\"}\n    ${isRepeat ? `<label class=\"field\" style=\"padding:0;border:none\"><span>반복 끝나는 날</span><input type=\"date\" value=\"${r.until || \"\"}\" data-in=\"ev.until\"></label>` : \"\"}\n    <div class=\"sub\">알림 (여러 개 고를 수 있어요)</div>\n    <div class=\"chips\">${ALERT_CHOICES.map(([m, t]) => `<button class=\"chip blue ${ev.alerts.includes(m) ? \"on\" : \"\"}\" data-a=\"evAlert\" data-m=\"${m}\">${t}</button>`).join(\"\")}</div>\n    <div class=\"field\" style=\"padding:4px 0 0;border:none\"><span>홈에 D-day로 표시</span><label class=\"switch\"><input type=\"checkbox\" ${ev.dday ? \"checked\" : \"\"} data-in=\"ev.dday\"><span></span></label></div>\n  </div>\n  <textarea class=\"input\" placeholder=\"메모 (선택)\" data-in=\"ev.memo\">${esc(ev.memo)}</textarea>\n  <div class=\"err\" id=\"err\"></div>\n  ${ev.id && isRepeat && occDate ? `<button class=\"btn full\" data-a=\"skipOnce\">${occDate.slice(5).replace(\"-\", \"/\")} 이날만 건너뛰기</button>` : \"\"}\n  ${ev.id ? `<button class=\"btn full danger ${S.confirmDel ? \"confirm\" : \"\"}\" data-a=\"delEvent\">${S.confirmDel ? \"한 번 더 누르면 삭제돼요\" : isRepeat ? \"반복 일정 전체 삭제\" : \"일정 삭제\"}</button>` : \"\"}\n</div>`;\n}\n\nfunction conflictHtml() {\n  const ev = S.edit && S.edit.ev;\n  if (!ev || ev.allDay || !ev.date || !ev.start) return \"\";\n  const list = Core.conflicts(data, ev, parseYmd(ev.date));\n  if (!list.length) return \"\";\n  const c = list[0];\n  return `<div class=\"warn\"><b>시간이 겹쳐요</b> · ${c.start} 「${esc(c.title)}」${list.length > 1 ? ` 외 ${list.length - 1}개` : \"\"}와 겹쳐요.</div>`;\n}\n\n// 빠른 추가: \"내일 3시 치과 30분 전 알림\"\nfunction parseQuick(text, base = new Date()) {\n  let s = \" \" + text + \" \";\n  const r = {};\n  const take = (m) => { s = s.replace(m[0], \" \"); };\n  let m = s.match(/(\\d+)\\s*(분|시간|일)\\s*전\\s*(에\\s*)?(알림|알려줘)?/);\n  if (m) { r.alerts = [+m[1] * (m[2] === \"시간\" ? 60 : m[2] === \"일\" ? 1440 : 1)]; take(m); }\n  let date = null;\n  if ((m = s.match(/오늘/))) { date = base; take(m); }\n  else if ((m = s.match(/내일/))) { date = addDays(base, 1); take(m); }\n  else if ((m = s.match(/모레/))) { date = addDays(base, 2); take(m); }\n  if (!date && (m = s.match(/(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일/))) {\n    date = new Date(base.getFullYear(), +m[1] - 1, +m[2]); if (ymd(date) < ymd(base)) date.setFullYear(date.getFullYear() + 1); take(m);\n  }\n  if (!date && (m = s.match(/(\\d{1,2})\\s*\\/\\s*(\\d{1,2})/))) {\n    date = new Date(base.getFullYear(), +m[1] - 1, +m[2]); if (ymd(date) < ymd(base)) date.setFullYear(date.getFullYear() + 1); take(m);\n  }\n  if (!date && (m = s.match(/(다음\\s*주\\s*)?([월화수목금토일])요일/))) {\n    const target = DOW.indexOf(m[2]);\n    if (m[1]) { const mon = addDays(base, 7 - ((base.getDay() + 6) % 7)); date = addDays(mon, (target + 6) % 7); }\n    else date = addDays(base, (target - base.getDay() + 7) % 7);\n    take(m);\n  }\n  if (!date && (m = s.match(/\\s(\\d{1,2})\\s*일(?!\\s*전)/))) {\n    date = new Date(base.getFullYear(), base.getMonth(), +m[1]); if (ymd(date) < ymd(base)) date.setMonth(date.getMonth() + 1); take(m);\n  }\n  let hh = null, mm = 0;\n  if ((m = s.match(/(\\d{1,2}):(\\d{2})/))) { hh = +m[1]; mm = +m[2]; take(m); }\n  else if ((m = s.match(/(오전|오후|아침|저녁|밤|낮)?\\s*(\\d{1,2})\\s*시\\s*(반|(\\d{1,2})\\s*분)?/))) {\n    hh = +m[2]; mm = m[3] === \"반\" ? 30 : m[4] ? +m[4] : 0;\n    if ([\"오후\", \"저녁\", \"밤\"].includes(m[1]) && hh < 12) hh += 12;\n    if (m[1] === \"낮\" && hh < 6) hh += 12;\n    if (!m[1] && hh >= 1 && hh <= 7) hh += 12;\n    take(m);\n  }\n  if (date) r.date = ymd(date);\n  if (hh != null && hh < 24) { r.start = `${String(hh).padStart(2, \"0\")}:${String(mm).padStart(2, \"0\")}`; r.end = fromMin(Math.min(toMin(r.start) + 60, 23 * 60 + 59)); }\n  const title = s.replace(/\\s+(에|에서)\\s+/g, \" \").replace(/\\s+/g, \" \").trim();\n  if (title) r.title = title;\n  return r;\n}\n\n// ---------- 하루 마무리 ----------\nfunction viewWrapup() {\n  const d = today(), key = ymd(d);\n  const st = Core.dayStudy(data, d);\n  const items = Core.itemsForDate(data, d);\n  const mins = studyMinutes(key);\n  const streak = Core.streak(data, d);\n  const left = st.items.filter((it) => !it.done && !it.skipped);\n  const todos = data.todos.filter((t) => !t.done && t.due && t.due <= key);\n  const tmr = Core.itemsForDate(data, addDays(d, 1));\n  const doneAll = items.filter((i) => i.done).length;\n  return `<div class=\"night\"><div class=\"col\" style=\"gap:14px\">\n  <div class=\"top\"><span class=\"sub\">${fromMin(nowMin())} · 하루 마무리</span><button class=\"link\" style=\"color:#c7c9f0\" data-a=\"closeScreen\">닫기</button></div>\n  <h1 style=\"font-size:26px;line-height:1.3;color:#fff\">오늘 수고했어요.<br>${st.total ? `공부 ${st.total}개 중 ${st.doneCount}개 끝냈어요.` : \"오늘은 공부 루틴이 없었어요.\"}</h1>\n  <div class=\"grid3\">\n    <div class=\"glass\" style=\"text-align:center\"><b style=\"font-size:20px\">${fmtHM(mins)}</b><div class=\"sub\" style=\"font-size:12px\">공부 시간</div></div>\n    <div class=\"glass\" style=\"text-align:center\"><b style=\"font-size:20px\">${doneAll} / ${items.length}</b><div class=\"sub\" style=\"font-size:12px\">완료</div></div>\n    <div class=\"glass\" style=\"text-align:center\"><b style=\"font-size:20px;color:#fbbf24\">${streak}일</b><div class=\"sub\" style=\"font-size:12px\">연속</div></div>\n  </div>\n  <h2 style=\"color:#fff\">못 끝낸 일</h2>\n  ${left.length || todos.length ? left.map((it) => `<div class=\"glass col\" style=\"gap:10px\"><div><b>${esc(it.title)}</b><div class=\"sub\" style=\"font-size:12px\">공부 · ${fmtDur(it.dur)} · ${it.start} 예정</div></div>\n    <div class=\"row\" style=\"gap:8px\"><button class=\"btn primary\" data-a=\"moveStudy\" data-id=\"${it.id}\">내일로 넘기기</button><button class=\"btn\" data-a=\"skipStudy\" data-id=\"${it.id}\">건너뛰기</button><button class=\"btn\" data-a=\"toggleDone\" data-id=\"${it.id}\" data-key=\"${key}\" data-dur=\"${it.dur}\">했어요</button></div></div>`).join(\"\")\n    + todos.map((t) => `<div class=\"glass col\" style=\"gap:10px\"><div><b>${esc(t.title)}</b><div class=\"sub\" style=\"font-size:12px\">할 일 · 마감 ${t.due.slice(5).replace(\"-\", \"/\")}</div></div>\n    <div class=\"row\" style=\"gap:8px\"><button class=\"btn primary\" data-a=\"todoTomorrow\" data-id=\"${t.id}\">내일로 넘기기</button><button class=\"btn\" data-a=\"toggleTodo\" data-id=\"${t.id}\">했어요</button></div></div>`).join(\"\")\n    : `<div class=\"glass\">다 끝냈어요! 🎉</div>`}\n  <h2 style=\"color:#fff\">내일 미리보기</h2>\n  <div class=\"list\" style=\"color:var(--text)\">${tmr.length ? tmr.map((it) => `<div class=\"item\"><div class=\"t\">${it.allDay ? \"종일\" : it.start}</div><div class=\"bar\" style=\"background:${it.c}\"></div><div class=\"title\">${esc(it.title)}</div>${it.kind === \"event\" && it.src.alerts.length ? `<span class=\"mini\">알림 ${it.src.alerts.length}개</span>` : \"\"}</div>`).join(\"\") : `<div class=\"empty\">내일은 일정이 없어요.</div>`}</div>\n  <button class=\"btn full primary\" style=\"padding:15px;font-size:16px\" data-a=\"closeScreen\">확인했어요 · 잘 자요</button>\n</div></div>`;\n}\n\n// ---------- 검색 ----------\nfunction viewSearch() {\n  const q = S.search.trim().toLowerCase();\n  let res = \"\";\n  if (q) {\n    const t0 = today();\n    const evs = data.events.filter((e) => [e.title, e.place, e.memo].some((x) => (x || \"\").toLowerCase().includes(q)));\n    const rows = evs.map((e) => {\n      let when = null;\n      for (let i = 0; i < 400; i++) { const dt = addDays(t0, i); if (Core.occursOn(e, dt)) { when = dt; break; } }\n      const label = when ? `${ymd(when) === todayKey() ? \"오늘\" : dateLabel(when)}${e.allDay ? \"\" : \" \" + e.start}` : `지난 일정 · ${e.date}`;\n      const cat = CATS[e.cat] || CATS.work;\n      return `<div class=\"item\" data-a=\"openEvent\" data-id=\"${e.id}\" data-key=\"${when ? ymd(when) : e.date}\"><div class=\"bar\" style=\"background:${cat.c}\"></div><div class=\"title\">${esc(e.title)}<div class=\"mini\">${esc(label)}${Core.repeatLabel(e) ? \" · \" + Core.repeatLabel(e) : \"\"}</div></div></div>`;\n    });\n    const tds = data.todos.filter((t) => t.title.toLowerCase().includes(q)).map(todoRow);\n    const rts = data.routines.filter((r) => r.subject.toLowerCase().includes(q)).map((r) => `<div class=\"item\" data-a=\"editRoutine\" data-id=\"${r.id}\"><div class=\"bar\" style=\"background:${r.color}\"></div><div class=\"title\">${esc(r.subject)}<div class=\"mini\">공부 루틴 · ${daysLabel(r.days)} ${r.start}</div></div></div>`);\n    const all = rows.concat(rts, tds);\n    res = all.length ? `<div class=\"list\">${all.join(\"\")}</div>` : `<div class=\"empty\">찾는 일정이 없어요.</div>`;\n  }\n  return `<div class=\"col\">\n  <div class=\"top\"><button class=\"link\" data-a=\"closeScreen\">‹ 닫기</button><h2>검색</h2><span style=\"width:50px\"></span></div>\n  <input class=\"input\" id=\"searchBox\" placeholder=\"일정·장소·메모·할 일 찾기\" value=\"${esc(S.search)}\" data-in=\"search\" autofocus>\n  <div id=\"searchRes\">${res}</div>\n</div>`;\n}\n\n// ---------- 리포트 ----------\nfunction viewReport() {\n  const d = today();\n  const isWeek = S.reportMode === \"week\";\n  let start, len;\n  if (isWeek) { start = addDays(d, -((d.getDay() + 6) % 7)); len = 7; }\n  else { start = new Date(d.getFullYear(), d.getMonth(), 1); len = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); }\n  const prevStart = isWeek ? addDays(start, -7) : new Date(start.getFullYear(), start.getMonth() - 1, 1);\n  const prevLen = isWeek ? 7 : new Date(start.getFullYear(), start.getMonth(), 0).getDate();\n  const sumRange = (s, n) => { let t = 0; for (let i = 0; i < n; i++) t += studyMinutes(ymd(addDays(s, i))); return t; };\n  const total = sumRange(start, len), prev = sumRange(prevStart, prevLen);\n  let need = 0, done = 0;\n  const subj = {};\n  const bars = [];\n  for (let i = 0; i < len; i++) {\n    const dt = addDays(start, i), k = ymd(dt);\n    const m = studyMinutes(k);\n    bars.push({ m, label: isWeek ? DOW[dt.getDay()] : (i % 5 === 0 ? String(i + 1) : \"\"), future: k > todayKey() });\n    if (k <= todayKey()) { const s = Core.dayStudy(data, dt); need += s.total - s.skipCount; done += s.doneCount; }\n    for (const [id, v] of Object.entries(data.study[k] || {})) if (!id.startsWith(\"auto:\")) subj[id] = (subj[id] || 0) + v;\n  }\n  const max = Math.max(30, ...bars.map((b) => b.m));\n  const rate = need ? Math.round((done / need) * 100) : 0;\n  const diff = total - prev;\n  const subs = Object.entries(subj).sort((a, b) => b[1] - a[1]);\n  const smax = subs.length ? subs[0][1] : 1;\n  const range = isWeek ? `${start.getMonth() + 1}월 ${start.getDate()}일 – ${addDays(start, 6).getMonth() + 1}월 ${addDays(start, 6).getDate()}일` : `${start.getFullYear()}년 ${start.getMonth() + 1}월`;\n  return `<div class=\"col\">\n  <div class=\"between\"><h1>리포트</h1><div class=\"chips\"><button class=\"chip ${isWeek ? \"on\" : \"\"}\" data-a=\"reportMode\" data-m=\"week\">주간</button><button class=\"chip ${!isWeek ? \"on\" : \"\"}\" data-a=\"reportMode\" data-m=\"month\">월간</button></div></div>\n  <div class=\"sub\" style=\"margin-top:-6px\">${range}</div>\n  <div class=\"grid3\">\n    <div class=\"card\" style=\"padding:12px\"><div class=\"mini\">총 공부 시간</div><div style=\"font-size:20px;font-weight:800;margin-top:4px\">${fmtHM(total)}</div></div>\n    <div class=\"card\" style=\"padding:12px\"><div class=\"mini\">달성률</div><div style=\"font-size:20px;font-weight:800;margin-top:4px\">${need ? rate + \"%\" : \"–\"}</div></div>\n    <div class=\"card\" style=\"padding:12px\"><div class=\"mini\">${isWeek ? \"지난주\" : \"지난달\"} 대비</div><div style=\"font-size:20px;font-weight:800;margin-top:4px;color:${diff >= 0 ? \"var(--green)\" : \"#dc2626\"}\">${diff >= 0 ? \"+\" : \"−\"}${fmtHM(Math.abs(diff))}</div></div>\n  </div>\n  <div class=\"card\">\n    <b>${isWeek ? \"요일별\" : \"날짜별\"} 공부 시간</b>\n    <div class=\"bars\" style=\"gap:${isWeek ? 8 : 2}px\">${bars.map((b) => `<div>${isWeek && b.m ? fmtHM(b.m) : \"\"}<i style=\"height:${Math.round((b.m / max) * 120)}px;background:${b.m === max && b.m ? \"var(--green)\" : \"#a7e3cb\"};${b.future ? \"opacity:.3\" : \"\"}\"></i></div>`).join(\"\")}</div>\n    <div style=\"display:flex;gap:${isWeek ? 8 : 2}px;margin-top:6px\">${bars.map((b) => `<div style=\"flex:1;text-align:center;font-size:11px;color:var(--sub)\">${b.label}</div>`).join(\"\")}</div>\n  </div>\n  <div class=\"card col\">\n    <b>과목별</b>\n    ${subs.length ? subs.map(([id, v], i) => `<div><div class=\"between\" style=\"font-size:14px\"><span>${esc(nameOf(id))}</span><span class=\"sub\">${fmtDur(v)}</span></div><div class=\"prog\" style=\"height:8px;margin-top:6px\"><div style=\"width:${Math.round((v / smax) * 100)}%;background:${colorOf(id, i)}\"></div></div></div>`).join(\"\") : `<div class=\"empty\">아직 기록이 없어요. 공부를 완료하거나 타이머를 쓰면 쌓여요.</div>`}\n  </div>\n</div>`;\n}\n\n// ---------- 설정 ----------\nfunction viewSettings() {\n  const st = data.settings, m = data.meta;\n  const goals = [30, 60, 90, 120, 150, 180, 240, 300];\n  const fmt = (iso) => { if (!iso) return \"-\"; const x = new Date(iso); return `${ymd(x) === todayKey() ? \"오늘\" : `${x.getMonth() + 1}/${x.getDate()}`} ${fromMin(x.getHours() * 60 + x.getMinutes())}`; };\n  return `<div class=\"col\">\n  <h1>설정</h1>\n  <h2>이 기기</h2>\n  <div class=\"list\">\n    <label class=\"field\"><span>기기 이름</span><input type=\"text\" value=\"${esc(device.name)}\" data-in=\"device.name\" style=\"text-align:right\"></label>\n    <div class=\"field\"><span>이 기기에서 알림 받기</span><label class=\"switch\"><input type=\"checkbox\" ${device.notify ? \"checked\" : \"\"} data-in=\"device.notify\"><span></span></label></div>\n    <div class=\"field\"><span>하루 마무리 알림 받기</span><label class=\"switch\"><input type=\"checkbox\" ${device.wrapup !== false ? \"checked\" : \"\"} data-in=\"device.wrapup\"><span></span></label></div>\n    <div class=\"field\"><span>예약된 알림 확인</span><button class=\"link\" data-a=\"send\" data-cmd=\"notifycount\">확인</button></div>\n  </div>\n  <div class=\"hint\">아이폰·아이패드 둘 다 알림이 울리지 않게, 한쪽만 '알림 받기'를 켜두면 좋아요.</div>\n  <h2>공부</h2>\n  <div class=\"list\">\n    <label class=\"field\"><span>하루 목표</span><select data-in=\"set.goalMin\">${goals.map((g) => `<option value=\"${g}\" ${g === st.goalMin ? \"selected\" : \"\"}>${fmtDur(g)}</option>`).join(\"\")}</select></label>\n    <label class=\"field\"><span>집중 시간</span><select data-in=\"set.focusMin\">${[15, 20, 25, 30, 40, 45, 50, 60].map((g) => `<option value=\"${g}\" ${g === st.focusMin ? \"selected\" : \"\"}>${g}분</option>`).join(\"\")}</select></label>\n    <label class=\"field\"><span>휴식 시간</span><select data-in=\"set.breakMin\">${[3, 5, 10, 15].map((g) => `<option value=\"${g}\" ${g === st.breakMin ? \"selected\" : \"\"}>${g}분</option>`).join(\"\")}</select></label>\n  </div>\n  <h2>하루 마무리</h2>\n  <div class=\"list\">\n    <div class=\"field\"><span>마무리 알림</span><label class=\"switch\"><input type=\"checkbox\" ${st.wrapupOn ? \"checked\" : \"\"} data-in=\"set.wrapupOn\"><span></span></label></div>\n    <label class=\"field\"><span>시각</span><input type=\"time\" value=\"${st.wrapupTime}\" data-in=\"set.wrapupTime\"></label>\n    <div class=\"field\"><span>지금 마무리 화면 보기</span><button class=\"link\" data-a=\"screen\" data-s=\"wrapup\">열기</button></div>\n  </div>\n  <h2>동기화</h2>\n  <div class=\"list\">\n    <div class=\"field\"><span>상태</span><span class=\"sub\">${BOOT.usingCloud ? \"iCloud 사용 중\" : \"⚠️ iCloud 꺼짐 (이 기기만)\"}</span></div>\n    <div class=\"field\"><span>마지막 저장</span><span class=\"sub\">${esc(m.updatedBy || \"-\")} · ${fmt(m.updatedAt)}</span></div>\n    <div class=\"field\"><span>동기화 테스트</span><span class=\"row\" style=\"gap:8px\"><span class=\"sub\">${m.ping ? `${esc(m.ping.by)} · ${fmt(m.ping.at)}` : \"\"}</span><button class=\"link\" data-a=\"send\" data-cmd=\"ping\">기록</button></span></div>\n    <div class=\"field\"><span>다른 기기 변경 불러오기</span><button class=\"link\" data-a=\"send\" data-cmd=\"refresh:settings\">새로고침</button></div>\n  </div>\n  <h2>백업 (매일 자동)</h2>\n  <div class=\"list\">${BOOT.backups.length ? BOOT.backups.slice(0, 7).map((b) => `<div class=\"field\"><span>${b.replace(\".json\", \"\")}</span><button class=\"link\" data-a=\"send\" data-cmd=\"restore:${esc(b)}\">복원</button></div>`).join(\"\") : `<div class=\"empty\">아직 백업이 없어요. 저장하면 하루 한 번 만들어져요.</div>`}</div>\n  <h2>정보</h2>\n  <div class=\"list\">\n    <div class=\"field\"><span>버전</span><span class=\"sub\">v${BOOT.version}</span></div>\n    <div class=\"field\"><span>업데이트</span><button class=\"link\" data-a=\"send\" data-cmd=\"update\">확인</button></div>\n  </div>\n</div>`;\n}\n\n// ---------- 타이머 ----------\nlet tick = null;\nfunction timerElapsed(t) {\n  if (!t) return 0;\n  return (t.elapsedBefore || 0) + (t.running ? (Date.now() - t.startedAt) / 1000 : 0);\n}\nfunction viewTimer() {\n  const t = data.timer;\n  const st = data.settings;\n  const mode = t ? t.mode : S.timerMode;\n  const plan = t ? t.planMin : mode === \"break\" ? st.breakMin : mode === \"free\" ? 0 : st.focusMin;\n  const items = Core.dayStudy(data, today()).items;\n  const pick = t ? t.routineId : S.timerPick;\n  const title = t ? t.title : pick ? nameOf(pick) : \"자유 공부\";\n  const pomo = (data.pomo || {})[todayKey()] || 0;\n  return `<div class=\"timer\"><div class=\"inner\">\n  <div class=\"top\" style=\"width:100%\"><button class=\"link\" style=\"color:#a7f3d0\" data-a=\"closeScreen\">‹ 닫기</button><span style=\"font-size:13px;color:#a7f3d0\">오늘 뽀모도로 ${pomo}회</span></div>\n  <div style=\"text-align:center\"><div style=\"font-size:14px;color:#a7f3d0\">${t && t.running ? \"지금 공부 중\" : \"공부할 것\"}</div><h1 style=\"font-size:26px;color:#fff\">${esc(title)}</h1></div>\n  ${t ? \"\" : `<div class=\"chips\" style=\"justify-content:center\">${items.filter((i) => !i.done).map((i) => `<button class=\"chip\" style=\"${pick === i.id ? \"background:#fff;color:#064e3b;font-weight:700\" : \"background:rgba(255,255,255,.12);color:#d1fae5\"}\" data-a=\"timerPick\" data-id=\"${i.id}\">${esc(i.title)}</button>`).join(\"\")}<button class=\"chip\" style=\"${!pick ? \"background:#fff;color:#064e3b;font-weight:700\" : \"background:rgba(255,255,255,.12);color:#d1fae5\"}\" data-a=\"timerPick\" data-id=\"\">자유 공부</button></div>`}\n  <div class=\"tseg\">${[[\"focus\", `집중 ${st.focusMin}분`], [\"break\", `휴식 ${st.breakMin}분`], [\"free\", \"자유\"]].map(([v, l]) => `<button class=\"${mode === v ? \"on\" : \"\"}\" data-a=\"timerMode\" data-m=\"${v}\" ${t ? \"disabled\" : \"\"}>${l}</button>`).join(\"\")}</div>\n  <div class=\"ring\" id=\"ring\"><div><div class=\"clock\" id=\"clock\">00:00</div><div style=\"font-size:13px;color:#a7f3d0;margin-top:4px\" id=\"tstatus\"></div></div></div>\n  <div class=\"row\" style=\"gap:14px\">\n    <button class=\"tbtn\" data-a=\"timerReset\" aria-label=\"처음부터\">${I.reset}</button>\n    <button class=\"tmain\" data-a=\"timerToggle\">${t && t.running ? \"일시정지\" : t ? \"계속\" : \"시작\"}</button>\n    <button class=\"tbtn\" data-a=\"timerDone\" aria-label=\"완료로 기록\">${I.check}</button>\n  </div>\n  <div class=\"tstats\">\n    <div><b>${fmtHM(studyMinutes(todayKey()))}</b><span>오늘 공부</span></div>\n    <div><b>${pomo}</b><span>뽀모도로</span></div>\n    <div><b>${Core.streak(data)}일</b><span>연속</span></div>\n  </div>\n  <div style=\"font-size:13px;color:#a7f3d0;text-align:center;line-height:1.5\">시간이 끝나면 알림이 와요. 앱을 닫아도 괜찮아요.<br>✓를 누르면 공부 시간이 기록돼요.</div>\n</div></div>`;\n}\nfunction updateTimerUI() {\n  const el = document.getElementById(\"clock\"); if (!el) return;\n  const t = data.timer, st = data.settings;\n  const mode = t ? t.mode : S.timerMode;\n  const plan = (t ? t.planMin : mode === \"break\" ? st.breakMin : mode === \"free\" ? 0 : st.focusMin) * 60;\n  const el2 = timerElapsed(t);\n  let show, ratio, status;\n  if (mode === \"free\") { show = el2; ratio = (el2 % 3600) / 3600; status = t ? (t.running ? \"재는 중\" : \"일시정지됨\") : \"자유롭게 시간 재기\"; }\n  else {\n    const left = Math.max(0, plan - el2); show = left; ratio = plan ? el2 / plan : 0;\n    status = !t ? (mode === \"break\" ? \"잠깐 쉬어요\" : \"시작을 눌러요\") : left === 0 ? \"시간 끝! ✓를 눌러 기록해요\" : t.running ? (mode === \"break\" ? \"쉬는 중\" : \"집중하는 중\") : \"일시정지됨\";\n  }\n  const s = Math.floor(show);\n  el.textContent = `${String(Math.floor(s / 60)).padStart(2, \"0\")}:${String(s % 60).padStart(2, \"0\")}`;\n  document.getElementById(\"tstatus\").textContent = status;\n  const deg = Math.min(1, ratio) * 360;\n  document.getElementById(\"ring\").style.background = `conic-gradient(#34d399 0 ${deg}deg, rgba(255,255,255,.1) ${deg}deg 360deg)`;\n}\n\n// ---------- 그리기 ----------\nfunction render() {\n  clearInterval(tick); tick = null;\n  let html;\n  if (S.screen === \"editor\") html = viewEditor();\n  else if (S.screen === \"routine\") html = viewRoutine();\n  else if (S.screen === \"wrapup\") html = viewWrapup();\n  else if (S.screen === \"search\") html = viewSearch();\n  else if (S.screen === \"timer\") html = viewTimer();\n  else {\n    html = ({ today: viewToday, calendar: viewCalendar, study: viewStudy, report: viewReport, settings: viewSettings }[S.tab])();\n    html += navBar();\n    if (S.tab === \"today\") html += `<button class=\"fab\" data-a=\"newEvent\" data-date=\"${S.tab === \"calendar\" ? S.sel : todayKey()}\" aria-label=\"일정 추가\">${I.plus}</button>`;\n  }\n  $app.innerHTML = html;\n  if (S.screen === \"timer\") { updateTimerUI(); tick = setInterval(updateTimerUI, 1000); }\n}\n\n// ---------- 동작 ----------\nfunction blankEvent(date) {\n  const n = new Date();\n  const start = fromMin(Math.min(23 * 60, (n.getHours() + 1) * 60));\n  return { id: null, title: \"\", cat: \"work\", date: date || todayKey(), endDate: \"\", allDay: false, start, end: fromMin(Math.min(toMin(start) + 60, 23 * 60 + 59)), place: \"\", memo: \"\", repeat: { type: \"none\", days: [], until: \"\" }, alerts: [10], skip: [], dday: false };\n}\nfunction openEditor(ev, occDate) {\n  S.edit = { ev: JSON.parse(JSON.stringify(ev)), occDate: occDate || null, prevStart: ev.start };\n  S.confirmDel = false; S.screen = \"editor\"; render(); window.scrollTo(0, 0);\n}\nfunction openRoutine(r) {\n  S.routine = r ? JSON.parse(JSON.stringify(r)) : { id: null, subject: \"\", days: [1, 2, 3, 4, 5], start: \"19:00\", dur: 30, alertMin: 5, color: ROUTINE_COLORS[data.routines.length % ROUTINE_COLORS.length] };\n  S.confirmDel = false; S.screen = \"routine\"; render(); window.scrollTo(0, 0);\n}\nfunction err(msg) { const e = document.getElementById(\"err\"); if (e) { e.textContent = msg; e.scrollIntoView({ block: \"center\" }); } }\n\nfunction moveStudyToTomorrow(id, startMin) {\n  const r = data.routines.find((x) => x.id === id); if (!r) return;\n  const tmr = addDays(today(), 1);\n  let s = startMin != null && startMin !== \"\" ? +startMin : null;\n  if (s == null) { const slot = Core.freeSlots(data, tmr, r.dur)[0]; s = slot ? slot[0] : toMin(r.start); }\n  data.events.push({ id: newId(), title: r.subject, cat: \"study\", date: ymd(tmr), endDate: \"\", allDay: false, start: fromMin(s), end: fromMin(s + r.dur), place: \"\", memo: \"어제 못 한 공부\", repeat: { type: \"none\", days: [], until: \"\" }, alerts: [r.alertMin >= 0 ? r.alertMin : 5], skip: [], dday: false });\n  const list = doneList(todayKey()); if (!list.includes(\"skip:\" + id)) list.push(\"skip:\" + id);\n  save(`내일 ${fromMin(s)}에 넣었어요`);\n}\n\nconst A = {\n  tab(el) { S.tab = el.dataset.tab; S.screen = null; render(); window.scrollTo(0, 0); },\n  screen(el) { S.screen = el.dataset.s; S.search = \"\"; render(); window.scrollTo(0, 0); if (S.screen === \"search\") setTimeout(() => { const b = document.getElementById(\"searchBox\"); b && b.focus(); }, 50); },\n  closeScreen() { S.screen = null; S.edit = null; S.routine = null; render(); },\n  send(el) { go(el.dataset.cmd); },\n  toggleDone(el) {\n    const key = el.dataset.key || todayKey(), id = el.dataset.id;\n    const ev = data.events.find((e) => e.id === id);\n    let dur = +el.dataset.dur || 0;\n    if (ev && ev.cat === \"study\" && ev.end) dur = toMin(ev.end) - toMin(ev.start);\n    toggleStudyDone(key, id, dur);\n    save(isDone(key, id) ? \"완료! 👏\" : \"완료 취소\");\n    render();\n  },\n  openItem(el) {\n    const id = el.dataset.id, key = el.dataset.key;\n    if (el.dataset.kind === \"study\") { openRoutine(data.routines.find((r) => r.id === id)); return; }\n    const ev = data.events.find((e) => e.id === id); if (ev) openEditor(ev, key);\n  },\n  openEvent(el) { const ev = data.events.find((e) => e.id === el.dataset.id); if (ev) openEditor(ev, el.dataset.key); },\n  newEvent(el) { openEditor(blankEvent(el.dataset.date)); },\n  // 달력\n  calMove(el) {\n    const d = +el.dataset.d;\n    if (S.calMode === \"month\") S.calMonth = new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + d, 1);\n    else S.sel = ymd(addDays(parseYmd(S.sel), 7 * d));\n    render();\n  },\n  calMode(el) { S.calMode = el.dataset.m; render(); },\n  calToday() { S.sel = todayKey(); const d = new Date(); S.calMonth = new Date(d.getFullYear(), d.getMonth(), 1); render(); },\n  pickDay(el) { S.sel = el.dataset.key; render(); },\n  // 할 일\n  addTodo() {\n    const title = S.todoText.trim();\n    if (!title) { toast(\"할 일을 입력해 주세요\"); return; }\n    data.todos.push({ id: newId(), title, due: S.todoDue || \"\", done: false });\n    S.todoText = \"\"; S.todoDue = \"\";\n    save(\"할 일을 추가했어요\"); render();\n  },\n  toggleTodo(el) { const t = data.todos.find((x) => x.id === el.dataset.id); if (!t) return; t.done = !t.done; t.doneAt = t.done ? new Date().toISOString() : null; save(t.done ? \"완료! 👏\" : \"완료 취소\"); render(); },\n  delTodo(el) { data.todos = data.todos.filter((x) => x.id !== el.dataset.id); save(\"삭제했어요\"); render(); },\n  todoTomorrow(el) { const t = data.todos.find((x) => x.id === el.dataset.id); if (!t) return; t.due = ymd(addDays(today(), 1)); save(\"내일로 넘겼어요\"); render(); },\n  // 공부\n  newRoutine() { openRoutine(null); },\n  editRoutine(el) { openRoutine(data.routines.find((r) => r.id === el.dataset.id)); },\n  rDay(el) { const d = +el.dataset.d, a = S.routine.days; const i = a.indexOf(d); i >= 0 ? a.splice(i, 1) : a.push(d); render(); },\n  rDays(el) { S.routine.days = el.dataset.set.split(\",\").map(Number); render(); },\n  rColor(el) { S.routine.color = el.dataset.c; render(); },\n  saveRoutine() {\n    const r = S.routine;\n    if (!r.subject.trim()) return err(\"과목을 입력해 주세요.\");\n    if (!r.days.length) return err(\"요일을 하나 이상 골라 주세요.\");\n    if (!r.start) return err(\"시작 시간을 골라 주세요.\");\n    r.subject = r.subject.trim();\n    if (r.id) { const i = data.routines.findIndex((x) => x.id === r.id); data.routines[i] = r; }\n    else { r.id = newId(); r.since = todayKey(); data.routines.push(r); }\n    S.screen = null; S.routine = null; save(\"루틴을 저장했어요\"); render();\n  },\n  delRoutine() {\n    if (!S.confirmDel) { S.confirmDel = true; render(); setTimeout(() => { if (S.confirmDel) { S.confirmDel = false; if (S.screen === \"routine\") render(); } }, 3000); return; }\n    data.routines = data.routines.filter((x) => x.id !== S.routine.id);\n    S.screen = null; S.routine = null; S.confirmDel = false; save(\"루틴을 삭제했어요\"); render();\n  },\n  moveStudy(el) { moveStudyToTomorrow(el.dataset.id, el.dataset.start); render(); },\n  skipStudy(el) { const list = doneList(todayKey()); if (!list.includes(\"skip:\" + el.dataset.id)) list.push(\"skip:\" + el.dataset.id); save(\"건너뛰었어요\"); render(); },\n  // 일정 편집\n  evCat(el) { S.edit.ev.cat = el.dataset.cat; render(); },\n  evRepeat(el) {\n    const ev = S.edit.ev; ev.repeat.type = el.dataset.v;\n    if ((ev.repeat.type === \"weekly\" || ev.repeat.type === \"biweekly\") && !ev.repeat.days.length) ev.repeat.days = [parseYmd(ev.date).getDay()];\n    render();\n  },\n  evDay(el) { const d = +el.dataset.d, a = S.edit.ev.repeat.days; const i = a.indexOf(d); i >= 0 ? a.splice(i, 1) : a.push(d); render(); },\n  evAlert(el) { const m = +el.dataset.m, a = S.edit.ev.alerts; const i = a.indexOf(m); i >= 0 ? a.splice(i, 1) : a.push(m); a.sort((x, y) => y - x); render(); },\n  quickFill() {\n    const q = document.getElementById(\"quick\"); if (!q || !q.value.trim()) return;\n    const r = parseQuick(q.value);\n    Object.assign(S.edit.ev, r);\n    if (r.start) S.edit.prevStart = r.start;\n    const ev = S.edit.ev;\n    render();\n    const out = document.getElementById(\"quickOut\");\n    if (out) out.textContent = `→ ${dateLabel(parseYmd(ev.date))} ${ev.allDay ? \"\" : ev.start} · ${ev.title || \"(제목 없음)\"}${r.alerts ? ` · ${r.alerts[0]}분 전 알림` : \"\"}로 채웠어요`;\n  },\n  saveEvent() {\n    const ev = S.edit.ev;\n    ev.title = (ev.title || \"\").trim();\n    if (!ev.title) return err(\"제목을 입력해 주세요.\");\n    if (!ev.date) return err(\"날짜를 골라 주세요.\");\n    if (!ev.allDay && !ev.start) return err(\"시작 시간을 골라 주세요.\");\n    if (!ev.allDay && ev.end && ev.end <= ev.start) return err(\"종료 시간이 시작보다 늦어야 해요.\");\n    if ((ev.repeat.type === \"weekly\" || ev.repeat.type === \"biweekly\") && !ev.repeat.days.length) return err(\"반복할 요일을 골라 주세요.\");\n    if (ev.repeat.until && ev.repeat.until < ev.date) return err(\"반복 끝나는 날이 시작일보다 늦어야 해요.\");\n    if (ev.endDate && ev.endDate < ev.date) ev.endDate = \"\";\n    if (ev.repeat.type !== \"weekly\" && ev.repeat.type !== \"biweekly\") ev.repeat.days = [];\n    if (ev.id) { const i = data.events.findIndex((x) => x.id === ev.id); data.events[i] = ev; }\n    else { ev.id = newId(); data.events.push(ev); }\n    S.screen = null; S.edit = null; save(\"일정을 저장했어요\"); render();\n  },\n  delEvent() {\n    if (!S.confirmDel) { S.confirmDel = true; render(); setTimeout(() => { if (S.confirmDel) { S.confirmDel = false; if (S.screen === \"editor\") render(); } }, 3000); return; }\n    data.events = data.events.filter((x) => x.id !== S.edit.ev.id);\n    S.screen = null; S.edit = null; S.confirmDel = false; save(\"일정을 삭제했어요\"); render();\n  },\n  skipOnce() {\n    const { ev, occDate } = S.edit;\n    const real = data.events.find((x) => x.id === ev.id); if (!real) return;\n    real.skip = real.skip || []; if (!real.skip.includes(occDate)) real.skip.push(occDate);\n    S.screen = null; S.edit = null; save(\"이날만 건너뛰었어요\"); render();\n  },\n  // 리포트\n  reportMode(el) { S.reportMode = el.dataset.m; render(); },\n  // 타이머\n  startTimer(el) { S.timerPick = el.dataset.id || null; S.timerMode = \"focus\"; S.screen = \"timer\"; render(); },\n  timerPick(el) { S.timerPick = el.dataset.id || null; render(); },\n  timerMode(el) { if (data.timer) return; S.timerMode = el.dataset.m; render(); },\n  timerToggle() {\n    const t = data.timer, st = data.settings;\n    if (!t) {\n      const mode = S.timerMode;\n      data.timer = { routineId: mode === \"break\" ? null : S.timerPick, title: mode === \"break\" ? \"휴식\" : S.timerPick ? nameOf(S.timerPick) : \"자유 공부\", mode, planMin: mode === \"break\" ? st.breakMin : mode === \"free\" ? 0 : st.focusMin, startedAt: Date.now(), elapsedBefore: 0, running: true };\n    } else if (t.running) { t.elapsedBefore = timerElapsed(t); t.running = false; }\n    else { t.startedAt = Date.now(); t.running = true; }\n    if (data.timer.mode === \"free\") data.timer.planMin = 0;\n    saveTimer(); render();\n  },\n  timerReset() { data.timer = null; saveTimer(); render(); },\n  timerDone() {\n    const t = data.timer;\n    if (!t) { toast(\"먼저 시작을 눌러요\"); return; }\n    const mins = Math.round(timerElapsed(t) / 60);\n    const key = todayKey();\n    if (t.mode !== \"break\" && mins > 0) {\n      const id = t.routineId || \"free\";\n      const log = dayLog(key);\n      log[id] = (log[id] || 0) + mins;\n      if (t.routineId) {\n        const r = data.routines.find((x) => x.id === t.routineId);\n        if (r && log[id] >= r.dur && !isDone(key, r.id)) doneList(key).push(r.id);\n      }\n      if (t.mode === \"focus\" && mins >= t.planMin - 1) { data.pomo = data.pomo || {}; data.pomo[key] = (data.pomo[key] || 0) + 1; }\n      toast(`${mins}분 기록했어요`);\n    } else if (t.mode === \"break\") toast(\"휴식 끝! 다시 집중해요\");\n    else toast(\"1분 미만은 기록하지 않아요\");\n    const nextMode = t.mode === \"focus\" ? \"break\" : \"focus\";\n    S.timerPick = t.routineId || S.timerPick;\n    data.timer = null; S.timerMode = nextMode;\n    saveTimer(); render();\n  },\n};\n\n// 입력값 반영 (다시 그리지 않아도 되는 것은 그대로 둠)\nfunction onInput(el, final) {\n  const k = el.dataset.in;\n  const v = el.type === \"checkbox\" ? el.checked : el.value;\n  if (k === \"todoText\") S.todoText = v;\n  else if (k === \"todoDue\") S.todoDue = v;\n  else if (k === \"search\") { S.search = v; const box = document.getElementById(\"searchRes\"); if (box) { const tmp = document.createElement(\"div\"); tmp.innerHTML = viewSearch(); box.innerHTML = tmp.querySelector(\"#searchRes\").innerHTML; } }\n  else if (k === \"quick\") { /* 채우기 누를 때 처리 */ }\n  else if (k.startsWith(\"r.\")) {\n    const f = k.slice(2);\n    S.routine[f] = f === \"dur\" || f === \"alertMin\" ? +v : v;\n  } else if (k.startsWith(\"ev.\")) {\n    const f = k.slice(3), ev = S.edit.ev;\n    if (f === \"until\") ev.repeat.until = v; else ev[f] = v;\n    if (final && [\"allDay\", \"date\", \"start\", \"end\"].includes(f)) {\n      if (f === \"start\") {\n        // 시작을 옮기면 길이는 그대로 두고 종료도 같이 옮김\n        const prev = S.edit.prevStart || v;\n        const len = ev.end ? toMin(ev.end) - toMin(prev) : 0;\n        if (ev.end) ev.end = fromMin(Math.min(toMin(v) + (len > 0 ? len : 60), 23 * 60 + 59));\n        S.edit.prevStart = v;\n      }\n      if (f === \"allDay\") render(); else { const c = document.getElementById(\"conflict\"); if (c) c.innerHTML = conflictHtml(); if (f === \"start\") render(); }\n    }\n  } else if (k.startsWith(\"device.\") && final) {\n    device[k.slice(7)] = el.type === \"checkbox\" ? v : String(v).trim() || device.name;\n    saveDevice(); toast(\"저장했어요\");\n  } else if (k.startsWith(\"set.\") && final) {\n    const f = k.slice(4);\n    data.settings[f] = el.type === \"checkbox\" ? v : [\"goalMin\", \"focusMin\", \"breakMin\"].includes(f) ? +v : v;\n    save(\"저장했어요\");\n  }\n}\n\ndocument.addEventListener(\"click\", (e) => {\n  const el = e.target.closest(\"[data-a]\");\n  if (!el || el.disabled) return;\n  const fn = A[el.dataset.a];\n  if (fn) { e.preventDefault(); fn(el); }\n});\ndocument.addEventListener(\"input\", (e) => { if (e.target.dataset && e.target.dataset.in) onInput(e.target, false); });\ndocument.addEventListener(\"change\", (e) => { if (e.target.dataset && e.target.dataset.in) onInput(e.target, true); });\ndocument.addEventListener(\"keydown\", (e) => {\n  if (e.key !== \"Enter\") return;\n  const k = e.target.dataset && e.target.dataset.in;\n  if (k === \"quick\") { e.preventDefault(); A.quickFill(); }\n  if (k === \"todoText\") { e.preventDefault(); A.addTodo(); }\n});\n// 1분마다 오늘 화면 갱신 (지금/다음)\nsetInterval(() => { if (!S.screen && (S.tab === \"today\")) render(); }, 60000);\n\nrender();\n";
+
+const C = haruCore();
 
 // ---------- 파일 위치 ----------
 const fmL = FileManager.local();
 let fmC, usingCloud = true;
-try {
-  fmC = FileManager.iCloud();
-  fmC.documentsDirectory(); // iCloud 꺼져 있으면 여기서 오류
-} catch (e) {
-  fmC = fmL;
-  usingCloud = false;
-}
+try { fmC = FileManager.iCloud(); fmC.documentsDirectory(); }
+catch (e) { fmC = fmL; usingCloud = false; }
 const cloudDir = fmC.joinPath(fmC.documentsDirectory(), "Haru");
+const backupDir = fmC.joinPath(cloudDir, "backups");
 const localDir = fmL.joinPath(fmL.documentsDirectory(), "Haru");
-if (!fmC.fileExists(cloudDir)) fmC.createDirectory(cloudDir, true);
-if (!fmL.fileExists(localDir)) fmL.createDirectory(localDir, true);
+for (const [fm, dir] of [[fmC, cloudDir], [fmC, backupDir], [fmL, localDir]]) {
+  if (!fm.fileExists(dir)) fm.createDirectory(dir, true);
+}
+const DATA_PATH = fmC.joinPath(cloudDir, "data.json");
+const DEVICE_PATH = fmL.joinPath(localDir, "device.json");
 
-const DATA_PATH = fmC.joinPath(cloudDir, "data.json");     // 동기화되는 데이터
-const DEVICE_PATH = fmL.joinPath(localDir, "device.json"); // 이 기기 전용 설정
-
-// ---------- 데이터 구조 ----------
-// events   : 날짜·시간이 있는 일정 (2단계에서 입력 기능 추가)
-//   { id, title, date:"YYYY-MM-DD", start:"HH:MM", end:"HH:MM",
-//     repeat:{ type:"none"|"daily"|"weekly", days:[0~6] }, alertMin, memo }
-// routines : 매일 공부 루틴 (3단계)
-//   { id, subject, days:[0~6], start:"HH:MM", end:"HH:MM", alertMin }
-// done     : 완료 체크 (6단계)  { "YYYY-MM-DD": [id, ...] }
-function emptyData() {
-  return {
-    schema: 1,
-    events: [],
-    routines: [],
-    done: {},
-    meta: { updatedAt: null, updatedBy: null, ping: null },
-  };
+async function readCloud(path) {
+  if (usingCloud && !fmC.isFileDownloaded(path)) await fmC.downloadFileFromiCloud(path);
+  return fmC.readString(path);
 }
 
 async function loadData() {
-  if (!fmC.fileExists(DATA_PATH)) return emptyData();
+  if (!fmC.fileExists(DATA_PATH)) return C.emptyData();
   try {
-    if (usingCloud && !fmC.isFileDownloaded(DATA_PATH)) {
-      await fmC.downloadFileFromiCloud(DATA_PATH);
-    }
-    const d = JSON.parse(fmC.readString(DATA_PATH));
-    const base = emptyData();
-    return { ...base, ...d, meta: { ...base.meta, ...(d.meta || {}) } };
+    return C.normalize(JSON.parse(await readCloud(DATA_PATH)));
   } catch (e) {
-    // 파일이 깨졌으면 백업해 두고 새로 시작
     const backup = fmC.joinPath(cloudDir, `data-broken-${Date.now()}.json`);
     try { fmC.copy(DATA_PATH, backup); } catch (_) {}
-    const a = new Alert();
-    a.title = "데이터를 읽지 못했어요";
-    a.message = "기존 파일은 백업해 두었어요.\n" + backup;
-    a.addAction("확인");
-    await a.present();
-    return emptyData();
+    if (!config.runsInWidget) {
+      const a = new Alert();
+      a.title = "데이터를 읽지 못했어요";
+      a.message = "기존 파일은 백업해 두었어요. 설정 › 백업에서 복원할 수 있어요.";
+      a.addAction("확인");
+      await a.present();
+    }
+    return C.emptyData();
   }
 }
 
 function saveData(data, device) {
   data.meta.updatedAt = new Date().toISOString();
   data.meta.updatedBy = device.name;
-  fmC.writeString(DATA_PATH, JSON.stringify(data, null, 2));
+  fmC.writeString(DATA_PATH, JSON.stringify(data));
+  dailyBackup(data);
+}
+
+// 하루에 한 번 자동 백업, 최근 14개 보관
+function dailyBackup(data) {
+  try {
+    const name = `${C.ymd(new Date())}.json`;
+    fmC.writeString(fmC.joinPath(backupDir, name), JSON.stringify(data));
+    const files = fmC.listContents(backupDir).filter((f) => f.endsWith(".json")).sort();
+    while (files.length > 14) fmC.remove(fmC.joinPath(backupDir, files.shift()));
+  } catch (_) {}
+}
+
+function listBackups() {
+  try { return fmC.listContents(backupDir).filter((f) => f.endsWith(".json")).sort().reverse(); }
+  catch (_) { return []; }
 }
 
 function loadDevice() {
-  const def = { name: Device.isPad() ? "아이패드" : "아이폰", notify: true };
+  const def = { name: Device.isPad() ? "아이패드" : "아이폰", notify: true, wrapup: true };
   if (!fmL.fileExists(DEVICE_PATH)) return def;
-  try { return { ...def, ...JSON.parse(fmL.readString(DEVICE_PATH)) }; }
-  catch (_) { return def; }
+  try { return { ...def, ...JSON.parse(fmL.readString(DEVICE_PATH)) }; } catch (_) { return def; }
 }
+function saveDevice(device) { fmL.writeString(DEVICE_PATH, JSON.stringify(device)); }
 
-function saveDevice(device) {
-  fmL.writeString(DEVICE_PATH, JSON.stringify(device, null, 2));
-}
-
-// ---------- 날짜 도우미 ----------
-const DOW = ["일", "월", "화", "수", "목", "금", "토"];
-const pad = (n) => String(n).padStart(2, "0");
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const toMin = (hhmm) => { const [h, m] = (hhmm || "0:0").split(":").map(Number); return h * 60 + m; };
-const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
-
-function fmtStamp(iso) {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  const sameDay = ymd(d) === ymd(new Date());
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return sameDay ? `오늘 ${t}` : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
-}
-
-// 특정 날짜에 해당하는 일정 + 공부 루틴을 시간순으로
-function itemsForDate(data, date) {
-  const key = ymd(date);
-  const dow = date.getDay();
-  const list = [];
-
-  for (const e of data.events) {
-    const r = e.repeat || { type: "none" };
-    const started = !e.date || e.date <= key;
-    const hit =
-      (r.type === "none" && e.date === key) ||
-      (r.type === "daily" && started) ||
-      (r.type === "weekly" && started && (r.days || []).includes(dow));
-    if (hit) list.push({ id: e.id, kind: "event", title: e.title, start: e.start, end: e.end });
-  }
-  for (const s of data.routines) {
-    if ((s.days || []).includes(dow)) {
-      list.push({ id: s.id, kind: "study", title: s.subject, start: s.start, end: s.end });
-    }
-  }
-  const done = data.done[key] || [];
-  list.forEach((it) => (it.done = done.includes(it.id)));
-  return list.sort((a, b) => toMin(a.start) - toMin(b.start));
-}
-
-function nowAndNext(items) {
-  const n = nowMin();
-  const current = items.find((it) => toMin(it.start) <= n && n < toMin(it.end || it.start) && !it.done);
-  const next = items.find((it) => toMin(it.start) > n && !it.done);
-  return { current, next };
-}
-
-// ---------- 화면 공통 ----------
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-
-const ALERT_OPTIONS = [
-  [-1, "알림 없음"], [0, "정시"], [5, "5분 전"], [10, "10분 전"], [30, "30분 전"], [60, "1시간 전"],
-];
-const alertLabel = (m) => (ALERT_OPTIONS.find((o) => o[0] === m) || [0, `${m}분 전`])[1];
-
-function repeatLabel(e) {
-  const r = e.repeat || { type: "none" };
-  if (r.type === "daily") return "매일";
-  if (r.type === "weekly") {
-    const d = (r.days || []).slice().sort();
-    if (d.length === 7) return "매일";
-    if (d.join() === "1,2,3,4,5") return "평일";
-    if (d.join() === "0,6") return "주말";
-    const monFirst = d.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
-    return "매주 " + monFirst.map((i) => DOW[i]).join("·");
-  }
-  return "";
-}
-
-function page(body, extraCss = "") {
-  return `<!DOCTYPE html><html><head>
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<style>
-  :root{--bg:#f4f5f8;--card:#fff;--text:#16181d;--sub:#6b7280;--line:#e5e7eb;
-        --event:#3b82f6;--study:#10b981;--btn:#eef0f4;--danger:#ef4444}
-  @media (prefers-color-scheme:dark){
-    :root{--bg:#0f1115;--card:#1a1d24;--text:#f1f3f7;--sub:#9aa1ad;--line:#2a2e37;--btn:#232731}}
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0 auto;background:var(--bg);color:var(--text);
-       font:16px -apple-system,system-ui,sans-serif;
-       padding:calc(64px + env(safe-area-inset-top)) 16px 110px;max-width:760px}
-  h1{font-size:26px;margin:4px 0 2px}
-  h2{font-size:17px;margin:0 0 8px}
-  .date{color:var(--sub);margin-bottom:16px}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
-  .card{background:var(--card);border-radius:16px;padding:14px;border-left:4px solid var(--line)}
-  .card.event{border-left-color:var(--event)} .card.study{border-left-color:var(--study)}
-  .label{font-size:13px;color:var(--sub);margin-bottom:6px}
-  .big{font-size:18px;font-weight:700} .sub{font-size:13px;color:var(--sub);margin-top:4px}
-  .empty{color:var(--sub);font-size:14px}
-  .list{background:var(--card);border-radius:16px;padding:4px 14px;margin-bottom:16px}
-  .row{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
-  .row:last-child{border-bottom:none}
-  .row.tap:active{opacity:.6}
-  .row.past{opacity:.45} .row.done .title{text-decoration:line-through;color:var(--sub)}
-  .time{width:48px;font-variant-numeric:tabular-nums;color:var(--sub);font-size:14px}
-  .dot{width:8px;height:8px;border-radius:50%;flex:none} .dot.event{background:var(--event)} .dot.study{background:var(--study)}
-  .title{flex:1} .tag{font-size:12px;color:var(--sub)}
-  .none{color:var(--sub);text-align:center;padding:18px 0;line-height:1.6;font-size:14px}
-  .sync{color:var(--sub);font-size:12px;margin-top:14px;text-align:center;line-height:1.6}
-  .bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
-       background:var(--bg);border-top:1px solid var(--line)}
-  .bar button{flex:1;border:none;border-radius:12px;padding:12px 0;background:var(--btn);color:var(--text);font-size:14px}
-  .bar button.primary{background:var(--event);color:#fff;font-weight:600}
-  .bar button[disabled]{opacity:.4}
-  .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
-  .link{background:none;border:none;color:var(--event);font-size:16px;padding:6px 0}
-  ${extraCss}
-</style></head><body>
-${body}
-<script>
-  function go(a){ location.href = 'haru://' + encodeURIComponent(a); }
-</script>
-</body></html>`;
-}
-
-function rowHtml(it, n) {
-  const tap = it.kind === "event" ? `class="row tap" onclick="go('edit:${it.id}')"` : `class="row"`;
-  const past = n != null && toMin(it.end || it.start) < n ? "past" : "";
-  return `<div ${tap.replace('class="row', `class="row ${past} ${it.done ? "done" : ""}`)}>
-      <div class="time">${esc(it.start)}</div>
-      <div class="dot ${it.kind}"></div>
-      <div class="title">${esc(it.title)}${it.rep ? ` <span class="tag">· ${esc(it.rep)}</span>` : ""}</div>
-      <div class="tag">${it.kind === "study" ? "공부" : "일정"}</div>
-    </div>`;
-}
-
-// 반복 표시용 정보 붙이기
-function withRepeat(data, items) {
-  return items.map((it) => {
-    if (it.kind !== "event") return it;
-    const e = data.events.find((x) => x.id === it.id);
-    return { ...it, rep: e ? repeatLabel(e) : "" };
-  });
-}
-
-// ---------- 메인 화면 ----------
-function renderHome(data, device) {
-  const today = new Date();
-  const items = withRepeat(data, itemsForDate(data, today));
-  const { current, next } = nowAndNext(items);
-  const n = nowMin();
-
-  const card = (label, it, empty) => `
-    <div class="card ${it ? it.kind : ""}">
-      <div class="label">${label}</div>
-      ${it
-        ? `<div class="big">${esc(it.title)}</div>
-           <div class="sub">${esc(it.start)}${it.end ? " – " + esc(it.end) : ""}
-           ${label === "다음" ? ` · ${untilText(toMin(it.start) - n)}` : ""}</div>`
-        : `<div class="empty">${empty}</div>`}
-    </div>`;
-
-  const rows = items.length
-    ? items.map((it) => rowHtml(it, n)).join("")
-    : `<div class="none">오늘 등록된 일정이 없어요.<br>아래 ＋ 버튼으로 추가해 보세요.</div>`;
-
-  const m = data.meta;
-  return page(`
-  <h1>${APP}</h1>
-  <div class="date">${today.getMonth() + 1}월 ${today.getDate()}일 (${DOW[today.getDay()]})</div>
-  <div class="grid">
-    ${card("지금", current, "진행 중인 일이 없어요")}
-    ${card("다음", next, "남은 일정이 없어요")}
-  </div>
-  <h2>오늘</h2>
-  <div class="list">${rows}</div>
-  <div class="sync">
-    ${usingCloud ? "iCloud 동기화 사용 중" : "⚠️ iCloud가 꺼져 있어 이 기기에만 저장돼요"}<br>
-    마지막 저장: ${esc(m.updatedBy || "-")} · ${fmtStamp(m.updatedAt)}
-    ${m.ping ? `<br>동기화 테스트: ${esc(m.ping.by)} · ${fmtStamp(m.ping.at)}` : ""}
-    <br>이 기기: ${esc(device.name)} · 알림 ${device.notify ? "켜짐" : "꺼짐"} · v${VERSION}
-  </div>
-  <div class="bar">
-    <button onclick="go('week')">일정</button>
-    <button disabled>공부</button>
-    <button class="primary" onclick="go('add')">＋</button>
-    <button onclick="go('refresh')">새로고침</button>
-    <button onclick="go('settings')">설정</button>
-  </div>`);
-}
-
-function untilText(min) {
-  if (min < 60) return `${min}분 후`;
-  const h = Math.floor(min / 60), m = min % 60;
-  return m ? `${h}시간 ${m}분 후` : `${h}시간 후`;
-}
-
-// ---------- 이번 주 (오늘부터 7일) ----------
-function renderWeek(data) {
-  const n = nowMin();
-  let html = "";
-  for (let i = 0; i < 7; i++) {
-    const d = new Date();
-    d.setDate(d.getDate() + i);
-    const items = withRepeat(data, itemsForDate(data, d));
-    const head = i === 0 ? "오늘" : i === 1 ? "내일" : `${DOW[d.getDay()]}요일`;
-    html += `<h2>${head} <span class="tag">${d.getMonth() + 1}/${d.getDate()}</span></h2>
-      <div class="list">${items.length
-        ? items.map((it) => rowHtml(it, i === 0 ? n : null)).join("")
-        : `<div class="none">일정 없음</div>`}</div>`;
-  }
-  return page(`
-  <div class="top"><button class="link" onclick="go('home')">‹ 홈</button><h2 style="margin:0">이번 주</h2><span style="width:40px"></span></div>
-  ${html}
-  <div class="bar">
-    <button onclick="go('home')">홈</button>
-    <button class="primary" onclick="go('add')">＋ 일정 추가</button>
-  </div>`);
-}
-
-// ---------- 일정 추가 · 수정 ----------
-function renderEditor(e) {
-  const isNew = !e;
+// ---------- 알림 ----------
+// 앞으로 7일 치를 가까운 순서로 최대 60개 예약 (iOS 한도 64개)
+function buildNotifications(data, device) {
+  const out = [];
   const now = new Date();
-  const defStart = `${pad((now.getHours() + 1) % 24)}:00`;
-  const ev = e || {
-    title: "", date: ymd(now), start: defStart, end: "",
-    repeat: { type: "none", days: [] }, alertMin: 10, memo: "",
-  };
-  const r = ev.repeat || { type: "none", days: [] };
-
-  const css = `
-  .form{background:var(--card);border-radius:16px;padding:6px 14px;margin-bottom:14px}
-  .f{padding:12px 0;border-bottom:1px solid var(--line)} .f:last-child{border-bottom:none}
-  .f label{display:block;font-size:13px;color:var(--sub);margin-bottom:6px}
-  input,select,textarea{width:100%;font-size:17px;border:none;background:var(--btn);color:var(--text);
-    border-radius:10px;padding:10px 12px;font-family:inherit;-webkit-appearance:none}
-  textarea{min-height:70px;resize:vertical}
-  .two{display:flex;gap:10px} .two>div{flex:1}
-  .seg{display:flex;gap:6px} .seg button,.days button{flex:1;border:none;border-radius:10px;padding:10px 0;
-    background:var(--btn);color:var(--text);font-size:15px}
-  .seg button.on,.days button.on{background:var(--event);color:#fff}
-  .days{display:flex;gap:5px;margin-top:10px} .days button{padding:9px 0;font-size:14px}
-  .err{color:var(--danger);font-size:14px;min-height:20px;margin:0 4px 8px}
-  .del{width:100%;border:none;border-radius:12px;padding:13px;background:var(--btn);color:var(--danger);font-size:16px}
-  .del.confirm{background:var(--danger);color:#fff}`;
-
-  const alertOpts = ALERT_OPTIONS.map(([v, t]) =>
-    `<option value="${v}" ${v === (ev.alertMin ?? 10) ? "selected" : ""}>${t}</option>`).join("");
-
-  return page(`
-  <div class="top"><button class="link" onclick="go('back')">취소</button>
-    <h2 style="margin:0">${isNew ? "새 일정" : "일정 수정"}</h2><span style="width:40px"></span></div>
-
-  <div class="form">
-    <div class="f"><label>제목</label><input id="title" value="${esc(ev.title)}" placeholder="예: 병원 예약, 출근"></div>
-    <div class="f"><label id="dateLabel">날짜</label><input id="date" type="date" value="${esc(ev.date)}"></div>
-    <div class="f two">
-      <div><label>시작</label><input id="start" type="time" value="${esc(ev.start)}"></div>
-      <div><label>종료 (선택)</label><input id="end" type="time" value="${esc(ev.end || "")}"></div>
-    </div>
-    <div class="f"><label>반복</label>
-      <div class="seg" id="seg">
-        <button data-v="none">반복 없음</button><button data-v="daily">매일</button><button data-v="weekly">요일 지정</button>
-      </div>
-      <div class="days" id="days" style="display:none">
-        ${[1, 2, 3, 4, 5, 6, 0].map((i) => `<button data-d="${i}">${DOW[i]}</button>`).join("")}
-      </div>
-    </div>
-    <div class="f"><label>알림</label><select id="alert">${alertOpts}</select></div>
-    <div class="f"><label>메모 (선택)</label><textarea id="memo">${esc(ev.memo || "")}</textarea></div>
-  </div>
-  <div class="err" id="err"></div>
-  ${isNew ? "" : `<button class="del" id="del">일정 삭제</button>`}
-
-  <div class="bar">
-    <button onclick="go('back')">취소</button>
-    <button class="primary" onclick="save()">저장</button>
-  </div>
-
-<script>
-  const $ = (id) => document.getElementById(id);
-  let rtype = ${JSON.stringify(r.type || "none")};
-  let days = new Set(${JSON.stringify(r.days || [])});
-
-  function paint(){
-    document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === rtype));
-    $('days').style.display = rtype === 'weekly' ? 'flex' : 'none';
-    document.querySelectorAll('#days button').forEach(b => b.classList.toggle('on', days.has(+b.dataset.d)));
-    $('dateLabel').textContent = rtype === 'none' ? '날짜' : '시작일';
-  }
-  document.querySelectorAll('#seg button').forEach(b => b.onclick = () => {
-    rtype = b.dataset.v;
-    if (rtype === 'weekly' && days.size === 0 && $('date').value) {
-      days.add(new Date($('date').value + 'T00:00').getDay());
-    }
-    paint();
-  });
-  document.querySelectorAll('#days button').forEach(b => b.onclick = () => {
-    const d = +b.dataset.d; days.has(d) ? days.delete(d) : days.add(d); paint();
-  });
-  paint();
-
-  function save(){
-    const title = $('title').value.trim();
-    const date = $('date').value, start = $('start').value, end = $('end').value;
-    if (!title) return $('err').textContent = '제목을 입력해 주세요.';
-    if (!date) return $('err').textContent = '날짜를 골라 주세요.';
-    if (!start) return $('err').textContent = '시작 시간을 골라 주세요.';
-    if (end && end <= start) return $('err').textContent = '종료 시간이 시작보다 늦어야 해요.';
-    if (rtype === 'weekly' && days.size === 0) return $('err').textContent = '반복할 요일을 하나 이상 골라 주세요.';
-    const ev = {
-      title, date, start, end,
-      repeat: { type: rtype, days: rtype === 'weekly' ? [...days].sort() : [] },
-      alertMin: +$('alert').value,
-      memo: $('memo').value.trim(),
-    };
-    go('save:' + JSON.stringify(ev));
-  }
-
-  const del = $('del');
-  if (del) del.onclick = () => {
-    if (del.classList.contains('confirm')) return go('delete');
-    del.classList.add('confirm'); del.textContent = '한 번 더 누르면 삭제돼요';
-    setTimeout(() => { del.classList.remove('confirm'); del.textContent = '일정 삭제'; }, 3000);
-  };
-</script>`, css);
-}
-
-// ---------- 설정 ----------
-async function openSettings(device) {
-  while (true) {
-    const a = new Alert();
-    a.title = "설정";
-    a.message = `이 기기: ${device.name}\n알림: ${device.notify ? "켜짐" : "꺼짐"}`;
-    a.addAction("기기 이름 바꾸기");
-    a.addAction(device.notify ? "이 기기 알림 끄기" : "이 기기 알림 켜기");
-    a.addAction("동기화 테스트");
-    a.addAction("업데이트 확인");
-    a.addCancelAction("닫기");
-    const i = await a.present();
-
-    if (i === -1) return;
-    if (i === 0) {
-      const p = new Alert();
-      p.title = "기기 이름";
-      p.addTextField("예: 아이폰", device.name);
-      p.addAction("저장");
-      p.addCancelAction("취소");
-      if ((await p.present()) === 0) {
-        const v = p.textFieldValue(0).trim();
-        if (v) { device.name = v; saveDevice(device); }
+  for (let i = 0; i < 7; i++) {
+    const day = C.addDays(now, i);
+    const key = C.ymd(day);
+    for (const it of C.itemsForDate(data, day)) {
+      if (it.done || it.skipped) continue;
+      const base = C.parseYmd(key);
+      if (it.kind === "event") {
+        const startAt = new Date(base);
+        if (it.allDay) startAt.setHours(9, 0, 0, 0); else startAt.setHours(0, it.startMin, 0, 0);
+        for (const m of it.src.alerts || []) {
+          const at = new Date(startAt.getTime() - m * 60000);
+          if (at <= now) continue;
+          const when = m === 0 ? "지금" : m >= 1440 ? `${Math.round(m / 1440)}일 뒤` : m >= 60 ? `${m / 60}시간 뒤` : `${m}분 뒤`;
+          out.push({ id: `ev-${it.id}-${key}-${m}`, at, title: it.title, body: it.allDay ? `${when} · 하루 종일` : `${when} ${it.start}${it.place ? " · " + it.place : ""}` });
+        }
+      } else {
+        const m = it.src.alertMin ?? 5;
+        if (m < 0) continue;
+        const at = new Date(base); at.setHours(0, it.startMin - m, 0, 0);
+        if (at <= now) continue;
+        out.push({ id: `st-${it.id}-${key}`, at, title: `${it.title} 시작할 시간이에요`, body: `${it.start} · ${C.fmtDur(it.dur)}${m ? ` · ${m}분 뒤 시작` : ""}` });
       }
     }
-    if (i === 1) { device.notify = !device.notify; saveDevice(device); }
-    if (i === 3) {
-      if (await checkUpdate(true)) return "updated";
-    }
-    if (i === 2) {
-      const data = await loadData();
-      data.meta.ping = { by: device.name, at: new Date().toISOString() };
-      saveData(data, device);
-      const ok = new Alert();
-      ok.title = "기록했어요";
-      ok.message = "다른 기기에서 하루를 열고 화면 아래\n'동기화 테스트'에 이 기기 이름이 보이면 성공이에요. (몇 초~1분 걸릴 수 있어요)";
-      ok.addAction("확인");
-      await ok.present();
+    // 하루 마무리 알림
+    if (data.settings.wrapupOn && device.wrapup !== false) {
+      const at = new Date(day); const wm = C.toMin(data.settings.wrapupTime);
+      at.setHours(0, wm, 0, 0);
+      if (at > now) {
+        out.push({ id: `wrap-${key}`, at, title: "하루 마무리", body: "오늘 한 일을 확인하고 못 끝낸 일을 내일로 넘겨요.", url: "wrapup" });
+      }
     }
   }
+  return out.sort((a, b) => a.at - b.at).slice(0, 60);
+}
+
+async function rescheduleNotifications(data, device) {
+  try {
+    const pending = await Notification.allPending();
+    const keepTimer = pending.filter((n) => n.identifier === "haru-timer").map((n) => n.identifier);
+    const ours = pending.map((n) => n.identifier).filter((id) => !keepTimer.includes(id));
+    if (ours.length) await Notification.removePending(ours);
+    if (!device.notify) return 0;
+    const list = buildNotifications(data, device);
+    for (const x of list) {
+      const n = new Notification();
+      n.identifier = x.id;
+      n.title = x.title;
+      n.body = x.body;
+      n.threadIdentifier = "haru";
+      n.sound = "default";
+      n.setTriggerDate(x.at);
+      n.openURL = URLScheme.forRunningScript() + (x.url ? `?open=${x.url}` : "");
+      await n.schedule();
+    }
+    return list.length;
+  } catch (e) {
+    console.log("알림 예약 실패: " + e);
+    return -1;
+  }
+}
+
+async function scheduleTimerNotification(timer, device) {
+  await Notification.removePending(["haru-timer"]);
+  if (!timer || !timer.running || !device.notify) return;
+  const at = new Date(timer.startedAt + timer.planMin * 60000 - (timer.elapsedBefore || 0) * 1000);
+  if (at <= new Date()) return;
+  const n = new Notification();
+  n.identifier = "haru-timer";
+  n.title = timer.mode === "break" ? "휴식 끝!" : "집중 시간 끝!";
+  n.body = timer.mode === "break" ? "다시 공부를 시작해요." : `${timer.title} · ${timer.planMin}분 완료. 잠깐 쉬어요.`;
+  n.sound = "default";
+  n.setTriggerDate(at);
+  n.openURL = URLScheme.forRunningScript() + "?open=timer";
+  await n.schedule();
+}
+
+// ---------- 위젯 ----------
+function addLine(stack, text, size, color, bold) {
+  const t = stack.addText(text);
+  t.font = bold ? Font.boldSystemFont(size) : Font.systemFont(size);
+  t.textColor = color;
+  t.lineLimit = 1;
+  return t;
+}
+
+function buildWidget(data) {
+  const fam = config.widgetFamily || "medium";
+  const now = new Date();
+  const items = C.itemsForDate(data, now);
+  const { current, next } = C.nowAndNext(items, now);
+  const st = C.dayStudy(data, now);
+  const goal = data.settings.goalMin || 120;
+  const pct = Math.min(100, Math.round((st.minutes / goal) * 100));
+  const w = new ListWidget();
+  const dark = Color.dynamic(new Color("#16181d"), new Color("#f1f3f7"));
+  const sub = Color.dynamic(new Color("#5b6170"), new Color("#9aa1ad"));
+  w.url = URLScheme.forRunningScript();
+  const nextChange = [current && current.endMin, next && next.startMin].filter((x) => x != null).sort((a, b) => a - b)[0];
+  const refresh = new Date(now.getTime() + 15 * 60000);
+  if (nextChange != null) { const t = new Date(now); t.setHours(0, nextChange, 0, 0); if (t > now && t < refresh) refresh.setTime(t.getTime() + 1000); }
+  w.refreshAfterDate = refresh;
+
+  if (fam === "accessoryInline") {
+    w.addText(next ? `다음 ${next.title} ${next.start}` : current ? `지금 ${current.title}` : "오늘 남은 일 없음");
+    return w;
+  }
+  if (fam === "accessoryCircular") {
+    const s = w.addStack(); s.layoutVertically(); s.centerAlignContent();
+    addLine(s, `${pct}%`, 16, Color.white(), true).centerAlignText();
+    addLine(s, "공부", 10, Color.white(), false).centerAlignText();
+    return w;
+  }
+  if (fam === "accessoryRectangular") {
+    const it = current || next;
+    addLine(w, current ? "지금" : "다음", 11, Color.white(), false);
+    addLine(w, it ? it.title : "남은 일 없음", 15, Color.white(), true);
+    addLine(w, it ? `${it.start}${it.end ? "–" + it.end : ""}` : `공부 ${C.fmtHM(st.minutes)}`, 11, Color.white(), false);
+    return w;
+  }
+
+  w.backgroundColor = Color.dynamic(Color.white(), new Color("#1a1d24"));
+  w.setPadding(14, 14, 14, 14);
+  if (fam === "small") {
+    const it = current || next;
+    addLine(w, current ? "지금" : "다음", 12, new Color("#2563eb"), true);
+    w.addSpacer(4);
+    addLine(w, it ? it.title : "남은 일 없음", 17, dark, true).lineLimit = 2;
+    if (it) addLine(w, current ? `~${it.end}` : `${it.start}`, 12, sub, false);
+    w.addSpacer();
+    const n2 = current && next ? `다음 · ${next.title} ${next.start}` : `공부 ${C.fmtHM(st.minutes)} / ${C.fmtHM(goal)}`;
+    addLine(w, n2, 11, sub, false);
+    return w;
+  }
+  // medium / large
+  const head = w.addStack();
+  addLine(head, "오늘 남은 일", 12, sub, true);
+  head.addSpacer();
+  addLine(head, `공부 ${pct}%`, 12, new Color("#059669"), true);
+  w.addSpacer(6);
+  const n = nowMin();
+  const left = items.filter((it) => !it.done && !it.skipped && (it.allDay || Math.max(it.endMin, it.startMin + 1) > n));
+  const max = fam === "large" ? 9 : 3;
+  if (!left.length) addLine(w, "오늘 일정을 모두 마쳤어요", 14, dark, false);
+  for (const it of left.slice(0, max)) {
+    const row = w.addStack(); row.centerAlignContent(); row.spacing = 8;
+    const bar = row.addStack(); bar.size = new Size(3, 16); bar.backgroundColor = new Color(it.c); bar.cornerRadius = 2;
+    const tm = addLine(row, it.allDay ? "종일" : it.start, 13, sub, false); tm.font = Font.monospacedDigitSystemFont(13, 400);
+    addLine(row, it.title, 13, dark, false);
+    w.addSpacer(4);
+  }
+  w.addSpacer();
+  const dd = C.upcomingDdays(data, now)[0];
+  if (dd) addLine(w, `${dd.title} ${dd.n === 0 ? "D-day" : "D-" + dd.n}`, 11, new Color("#b91c1c"), true);
+  return w;
+  function nowMin() { return now.getHours() * 60 + now.getMinutes(); }
 }
 
 // ---------- 자동 업데이트 ----------
-// GitHub 공개 저장소의 최신 코드를 받아 이 스크립트를 교체해요.
 const UPDATE_URL = "https://raw.githubusercontent.com/leesw491423-ui/haru/main/haru.js";
-
 function newerThan(a, b) {
   const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] || 0, y = pb[i] || 0;
-    if (x !== y) return x > y;
-  }
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x > y; }
   return false;
 }
-
-// manual=true면 결과를 알려줘요. 교체했으면 true (다시 실행됨)
 async function checkUpdate(manual) {
   const say = async (title, msg) => {
     if (!manual) return;
-    const a = new Alert(); a.title = title; a.message = msg || ""; a.addAction("확인");
-    await a.present();
+    const a = new Alert(); a.title = title; a.message = msg || ""; a.addAction("확인"); await a.present();
   };
   try {
     const req = new Request(UPDATE_URL + "?t=" + Date.now());
     req.timeoutInterval = 6;
     const code = await req.loadString();
-    if (req.response.statusCode !== 200) return (await say("업데이트 서버에 연결하지 못했어요", `상태 ${req.response.statusCode}`)), false;
-
+    if (req.response.statusCode !== 200) { await say("업데이트 서버에 연결하지 못했어요", `상태 ${req.response.statusCode}`); return false; }
     const m = code.match(/const VERSION = "([\d.]+)"/);
-    // 받은 코드가 온전한지 확인 (중간에 잘렸으면 쓰지 않음)
     const looksOk = m && code.includes('const APP = "하루"') && code.trim().endsWith("await main();");
-    if (!looksOk) return (await say("받은 코드가 올바르지 않아 건너뛰었어요")), false;
-    if (!newerThan(m[1], VERSION)) return (await say("최신 버전이에요", `v${VERSION}`)), false;
-
+    if (!looksOk) { await say("받은 코드가 올바르지 않아 건너뛰었어요"); return false; }
+    if (!newerThan(m[1], VERSION)) { await say("최신 버전이에요", `v${VERSION}`); return false; }
     const fm = FileManager.iCloud().fileExists(module.filename) ? FileManager.iCloud() : FileManager.local();
     fm.writeString(module.filename, code);
-
     const n = new Notification();
     n.title = `${APP} v${m[1]}로 업데이트했어요`;
     n.body = "새 버전으로 다시 열어요.";
@@ -492,92 +474,126 @@ async function checkUpdate(manual) {
     return true;
   } catch (e) {
     await say("업데이트 확인 실패", "인터넷 연결을 확인해 주세요.\n" + e);
-    return false; // 오프라인이면 지금 버전으로 그냥 실행
+    return false;
   }
+}
+
+// ---------- 화면 ----------
+function buildHTML(data, device, open) {
+  const boot = {
+    data, device, open: open || "today", version: VERSION, usingCloud,
+    backups: listBackups(),
+  };
+  const json = JSON.stringify(boot).replace(/</g, "\\u003c");
+  return `<!DOCTYPE html><html lang="ko"><head>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<style>${PAGE_CSS}</style></head><body>
+<div id="app"></div>
+<script>const BOOT = ${json};
+const Core = (${haruCore.toString()})();
+${PAGE_JS}</script>
+</body></html>`;
+}
+
+async function confirm(title, msg, ok = "확인") {
+  const a = new Alert(); a.title = title; a.message = msg || ""; a.addAction(ok); a.addCancelAction("취소");
+  return (await a.present()) === 0;
 }
 
 // ---------- 실행 ----------
 async function main() {
   const device = loadDevice();
+  let data = await loadData();
 
   if (config.runsInWidget) {
-    // 위젯은 5단계에서 만들어요
-    const w = new ListWidget();
-    w.addText(`${APP} 위젯은 준비 중이에요`);
-    Script.setWidget(w);
+    Script.setWidget(buildWidget(data));
     Script.complete();
     return;
   }
+  if (config.runsInNotification || config.runsInAccessoryWidget) { Script.complete(); return; }
 
-  // 새 버전이 있으면 받아서 교체하고 다시 실행
   if (await checkUpdate(false)) return;
 
-  const wv = new WebView();
+  // v1 데이터였다면 v2로 저장
+  if (!fmC.fileExists(DATA_PATH) || (await readCloud(DATA_PATH)).indexOf('"schema":2') < 0) saveData(data, device);
+  await rescheduleNotifications(data, device);
 
-  // 화면의 버튼은 haru://동작 주소로 이동 → 여기서 가로채서 처리
+  const open = (args.queryParameters && args.queryParameters.open) || "today";
+  const wv = new WebView();
+  // 화면 버튼 → haru://동작 주소 → 여기서 가로채 차례대로 처리
   let resolver = null;
+  const queue = [];
   wv.shouldAllowRequest = (req) => {
     const url = String(req.url || "");
     if (url.startsWith("haru://")) {
       const action = decodeURIComponent(url.slice("haru://".length));
-      if (resolver) { const r = resolver; resolver = null; r(action); }
+      if (resolver) { const r = resolver; resolver = null; r(action); } else queue.push(action);
       return false;
     }
     return true;
   };
-  const nextAction = () => new Promise((res) => (resolver = res));
+  const nextAction = () => queue.length ? Promise.resolve(queue.shift()) : new Promise((res) => (resolver = res));
+  const pull = async (expr) => JSON.parse(await wv.evaluateJavaScript(`JSON.stringify(${expr})`));
+  const reload = async (openTab) => wv.loadHTML(buildHTML(data, device, openTab));
 
-  // 화면 상태: home | week | edit
-  let view = { name: "home" };
-  let back = "home";
-  let data = await loadData();
-
-  const render = () => {
-    if (view.name === "week") return renderWeek(data);
-    if (view.name === "edit") return renderEditor(data.events.find((e) => e.id === view.id));
-    return renderHome(data, device);
-  };
-
-  await wv.loadHTML(render());
+  await wv.loadHTML(buildHTML(data, device, open));
   const closed = wv.present(true).then(() => null);
 
   while (true) {
     const action = await Promise.race([closed, nextAction()]);
     if (action === null) break;
-
     const [cmd, ...rest] = action.split(":");
     const arg = rest.join(":");
-
-    if (cmd === "home" || cmd === "week") view = { name: cmd };
-    else if (cmd === "add") { back = view.name; view = { name: "edit", id: null }; }
-    else if (cmd === "edit") { back = view.name; view = { name: "edit", id: arg }; }
-    else if (cmd === "back") view = { name: back };
-    else if (cmd === "settings") {
-      if ((await openSettings(device)) === "updated") break;
-    }
-    else if (cmd === "save") {
-      const input = JSON.parse(arg);
-      data = await loadData(); // 다른 기기 변경분을 먼저 받아오고 저장
-      if (view.id) {
-        const i = data.events.findIndex((e) => e.id === view.id);
-        if (i >= 0) data.events[i] = { ...data.events[i], ...input };
-        else data.events.push({ id: view.id, ...input });
-      } else {
-        data.events.push({ id: newId(), ...input });
+    try {
+      if (cmd === "save") {
+        // 화면이 바꾼 데이터를 받아 저장하고 알림 다시 예약
+        const incoming = C.normalize(await pull("window.HARU.data"));
+        incoming.meta = data.meta;
+        data = incoming;
+        saveData(data, device);
+        await rescheduleNotifications(data, device);
+        await wv.evaluateJavaScript("window.HARU.onSaved && window.HARU.onSaved()");
+      } else if (cmd === "timer") {
+        const incoming = C.normalize(await pull("window.HARU.data"));
+        incoming.meta = data.meta;
+        data = incoming;
+        saveData(data, device);
+        await scheduleTimerNotification(data.timer, device);
+        if (!data.timer || !data.timer.running) await rescheduleNotifications(data, device);
+      } else if (cmd === "device") {
+        Object.assign(device, await pull("window.HARU.device"));
+        saveDevice(device);
+        await rescheduleNotifications(data, device);
+      } else if (cmd === "refresh") {
+        data = await loadData();
+        await reload(arg || "today");
+      } else if (cmd === "ping") {
+        data = await loadData();
+        data.meta.ping = { by: device.name, at: new Date().toISOString() };
+        saveData(data, device);
+        await reload("settings");
+      } else if (cmd === "update") {
+        if (await checkUpdate(true)) break;
+      } else if (cmd === "restore") {
+        const path = fmC.joinPath(backupDir, arg);
+        if (fmC.fileExists(path) && await confirm("백업 복원", `${arg.replace(".json", "")} 백업으로 되돌릴까요?\n지금 데이터는 덮어써져요.`, "복원")) {
+          const restored = C.normalize(JSON.parse(await readCloud(path)));
+          fmC.writeString(fmC.joinPath(cloudDir, `before-restore-${Date.now()}.json`), JSON.stringify(data));
+          data = restored;
+          saveData(data, device);
+          await rescheduleNotifications(data, device);
+          await reload("settings");
+        }
+      } else if (cmd === "notifycount") {
+        const n = (await Notification.allPending()).length;
+        const a = new Alert(); a.title = "예약된 알림"; a.message = `${n}개가 예약돼 있어요 (앞으로 7일, 최대 60개).`; a.addAction("확인"); await a.present();
       }
-      saveData(data, device);
-      view = { name: back };
-    } else if (cmd === "delete" && view.id) {
-      data = await loadData();
-      data.events = data.events.filter((e) => e.id !== view.id);
-      saveData(data, device);
-      view = { name: back };
+    } catch (e) {
+      const a = new Alert(); a.title = "문제가 생겼어요"; a.message = String(e); a.addAction("확인"); await a.present();
     }
-
-    if (cmd !== "save" && cmd !== "delete") data = await loadData();
-    await wv.loadHTML(render());
   }
   Script.complete();
 }
+
 
 await main();
